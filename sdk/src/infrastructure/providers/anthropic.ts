@@ -1,7 +1,8 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { ConfigurationError } from "../../domain/errors.js";
 import type { AnthropicProviderOptions, LLMMessage, LLMProvider, LLMRequest, LLMResponse } from "../../domain/types.js";
-import { extractBundleCitations } from "../markdown.js";
+import { extractBundleCitations } from "../../domain/markdown.js";
+import { runWithRuntime } from "../../application/llm-runtime.js";
 
 export class AnthropicProvider implements LLMProvider {
   private readonly model: string;
@@ -20,16 +21,22 @@ export class AnthropicProvider implements LLMProvider {
 
   async generate(request: LLMRequest): Promise<LLMResponse> {
     const wantsJson = request.structuredOutput?.type === "json";
-    const { system, messages } = toAnthropicMessages(
-      wantsJson ? withJsonInstruction(request.messages) : request.messages,
-    );
-    const response = await this.client.messages.create({
-      model: this.model,
-      max_tokens: this.maxTokens,
-      ...(system === "" ? {} : { system }),
-      messages,
+    return await runWithRuntime(request.runtime, async (runtime) => {
+      const { system, messages } = toAnthropicMessages(
+        wantsJson ? withJsonInstruction(request.messages) : request.messages,
+      );
+      const parameters = {
+        model: this.model,
+        max_tokens: runtime?.maxOutputTokens ?? this.maxTokens,
+        ...(system === "" ? {} : { system }),
+        messages,
+      };
+      const response =
+        runtime?.signal === undefined
+          ? await this.client.messages.create(parameters)
+          : await this.client.messages.create(parameters, { signal: runtime.signal });
+      return buildAnthropicResponse(response, wantsJson);
     });
-    return buildAnthropicResponse(response, wantsJson);
   }
 }
 

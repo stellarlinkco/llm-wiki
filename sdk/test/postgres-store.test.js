@@ -34,11 +34,12 @@ test("PostgresBundleStore validates and quotes custom table identifiers", async 
   await new PostgresBundleStore(db, "tenant://acme/kb", "OKF_DOCUMENTS").init();
   await new PostgresBundleStore(db, "tenant://acme/kb", "Public.docs").init();
   assert.match(queries[0], /CREATE TABLE IF NOT EXISTS "select"/);
-  assert.match(queries[1], /CREATE TABLE IF NOT EXISTS "tenant"\."docs"/);
-  assert.match(queries[2], /CREATE TABLE IF NOT EXISTS "okf_documents"/);
-  assert.match(queries[3], /CREATE TABLE IF NOT EXISTS "public"\."docs"/);
+  assert.match(queries[4], /CREATE TABLE IF NOT EXISTS "tenant"\."docs"/);
+  assert.match(queries[8], /CREATE TABLE IF NOT EXISTS "okf_documents"/);
+  assert.match(queries[12], /CREATE TABLE IF NOT EXISTS "public"\."docs"/);
 });
 const PG_URL = process.env.PG_CONNECTION_STRING ?? "postgresql://localhost:5432/llm_wiki_test";
+const CONFORMANCE_TABLE = "okf_conformance_documents";
 
 test("PostgresBundleStore availability check", { skip: !process.env.PG_CONNECTION_STRING }, async () => {
   let pg;
@@ -65,6 +66,8 @@ test("PostgresBundleStore availability check", { skip: !process.env.PG_CONNECTIO
     await pool.end().catch(() => {});
     return;
   }
-  await pool.query("DROP TABLE IF EXISTS okf_documents");
-  runBundleStoreTests((root) => new PostgresBundleStore(pool, root), "PostgresBundleStore");
+  await pool.query(`DROP TABLE IF EXISTS ${CONFORMANCE_TABLE}_projections`);
+  await pool.query(`DROP TABLE IF EXISTS ${CONFORMANCE_TABLE}_state`);
+  await pool.query(`DROP TABLE IF EXISTS ${CONFORMANCE_TABLE}`);
+  runBundleStoreTests((root) => new PostgresBundleStore(pool, root, CONFORMANCE_TABLE), "PostgresBundleStore");
 });

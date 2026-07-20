@@ -9,7 +9,7 @@ import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Pool } from "pg";
-import { KnowledgeBase, PostgresBundleStore } from "../dist/index.js";
+import { createKnowledgeBase, openKnowledgeBase, PostgresBundleStore } from "../dist/index.js";
 
 const PG_URL = process.env.PG_CONNECTION_STRING ?? "postgresql://llm_wiki:llm_wiki_test@localhost:5433/llm_wiki_test";
 const ROOT = "tenant://pg-e2e/kb";
@@ -34,28 +34,29 @@ test("PostgresBundleStore + KnowledgeBase E2E", async (t) => {
       await pool.end().catch(() => {});
       throw new Error(`Cannot connect to ${PG_URL}. Start: docker compose -f docker-compose.pg-test.yml up -d`);
     }
-    // Ensure table exists (first test's store.init() would create it, but beforeEach deletes before that)
-    await pool.query(`CREATE TABLE IF NOT EXISTS okf_documents (
-      bundle_id TEXT NOT NULL, path TEXT NOT NULL, content TEXT NOT NULL,
-      created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL,
-      PRIMARY KEY (bundle_id, path)
-    )`);
+    // Initialize all related tables before beforeEach clears their rows.
+    await new PostgresBundleStore(pool, ROOT).init();
   });
 
   t.after(async () => {
+    await pool.query("DROP TABLE IF EXISTS okf_documents_projections").catch(() => {});
+    await pool.query("DROP TABLE IF EXISTS okf_documents_state").catch(() => {});
     await pool.query("DROP TABLE IF EXISTS okf_documents").catch(() => {});
     await pool.end().catch(() => {});
   });
 
   t.beforeEach(async () => {
-    await pool.query("DELETE FROM okf_documents WHERE bundle_id = $1", [ROOT]);
+    const bundleIds = [ROOT, "tenant://alpha/kb", "tenant://beta/kb"];
+    await pool.query("DELETE FROM okf_documents_projections WHERE bundle_id = ANY($1)", [bundleIds]);
+    await pool.query("DELETE FROM okf_documents_state WHERE bundle_id = ANY($1)", [bundleIds]);
+    await pool.query("DELETE FROM okf_documents WHERE bundle_id = ANY($1)", [bundleIds]);
   });
 
   // ── Tests ───────────────────────────────────────────────────────────────
 
   await t.test("create bundle and verify OKF structure", async () => {
     const store = new PostgresBundleStore(pool, ROOT);
-    const kb = await KnowledgeBase.create({ root: ROOT, store });
+    const kb = await createKnowledgeBase({ store });
 
     const status = await kb.status();
     assert.equal(status.sourceDocuments, 0);
@@ -70,20 +71,20 @@ test("PostgresBundleStore + KnowledgeBase E2E", async (t) => {
   await t.test("open existing bundle", async () => {
     // Need to create first
     const s1 = new PostgresBundleStore(pool, ROOT);
-    await KnowledgeBase.create({ root: ROOT, store: s1 });
+    await createKnowledgeBase({ store: s1 });
 
     const store = new PostgresBundleStore(pool, ROOT);
-    const kb = await KnowledgeBase.open({ root: ROOT, store });
+    const kb = await openKnowledgeBase({ store });
     const status = await kb.status();
     assert.equal(status.sourceDocuments, 0);
   });
 
   await t.test("ingest markdown source and search", async () => {
     const s1 = new PostgresBundleStore(pool, ROOT);
-    await KnowledgeBase.create({ root: ROOT, store: s1 });
+    await createKnowledgeBase({ store: s1 });
 
     const store = new PostgresBundleStore(pool, ROOT);
-    const kb = await KnowledgeBase.open({ root: ROOT, store });
+    const kb = await openKnowledgeBase({ store });
 
     const source = [
       "# StellarLink GEO 产品介绍",
@@ -107,10 +108,10 @@ test("PostgresBundleStore + KnowledgeBase E2E", async (t) => {
 
   await t.test("write concepts with custom types", async () => {
     const s1 = new PostgresBundleStore(pool, ROOT);
-    await KnowledgeBase.create({ root: ROOT, store: s1 });
+    await createKnowledgeBase({ store: s1 });
 
     const store = new PostgresBundleStore(pool, ROOT);
-    const kb = await KnowledgeBase.open({ root: ROOT, store });
+    const kb = await openKnowledgeBase({ store });
 
     await kb.writeConcept({
       path: "concepts/brand-profile.md",
@@ -146,12 +147,35 @@ test("PostgresBundleStore + KnowledgeBase E2E", async (t) => {
     assert.ok(caseRaw.includes("type: Customer Case"));
   });
 
+  await t.test("remove source preserves and marks dependent concepts stale", async () => {
+    const store = new PostgresBundleStore(pool, ROOT);
+    const kb = await createKnowledgeBase({ store });
+    const ingest = await kb.ingest({
+      path: { kind: "text", text: "Postgres lifecycle source.", title: "Lifecycle", contentType: "text/plain" },
+    });
+    const sourcePath = ingest.created[0];
+    await kb.writeConcept({
+      path: "concepts/lifecycle.md",
+      title: "Lifecycle",
+      body: "Postgres lifecycle concept.",
+      sourcePaths: [sourcePath],
+    });
+
+    const removed = await kb.removeSource({ path: sourcePath });
+
+    assert.deepEqual(removed.deleted, [sourcePath]);
+    assert.deepEqual(removed.stale, ["concepts/lifecycle.md"]);
+    assert.equal(await store.exists(sourcePath), false);
+    assert.match(await store.read("concepts/lifecycle.md"), /^stale_reason: source_removed$/m);
+    assert.ok(!(await kb.search("Postgres lifecycle source")).some((result) => result.path === sourcePath));
+  });
+
   await t.test("writeIndex regenerates entry point", async () => {
     const s1 = new PostgresBundleStore(pool, ROOT);
-    await KnowledgeBase.create({ root: ROOT, store: s1 });
+    await createKnowledgeBase({ store: s1 });
 
     const store = new PostgresBundleStore(pool, ROOT);
-    const kb = await KnowledgeBase.open({ root: ROOT, store });
+    const kb = await openKnowledgeBase({ store });
 
     await kb.writeConcept({
       path: "concepts/test.md",
@@ -170,10 +194,10 @@ test("PostgresBundleStore + KnowledgeBase E2E", async (t) => {
 
   await t.test("validate passes for well-formed bundle", async () => {
     const s1 = new PostgresBundleStore(pool, ROOT);
-    await KnowledgeBase.create({ root: ROOT, store: s1 });
+    await createKnowledgeBase({ store: s1 });
 
     const store = new PostgresBundleStore(pool, ROOT);
-    const kb = await KnowledgeBase.open({ root: ROOT, store });
+    const kb = await openKnowledgeBase({ store });
 
     await kb.writeConcept({
       path: "concepts/ok.md",
@@ -189,12 +213,17 @@ test("PostgresBundleStore + KnowledgeBase E2E", async (t) => {
 
   await t.test("validate catches missing type", async () => {
     const s1 = new PostgresBundleStore(pool, ROOT);
-    await KnowledgeBase.create({ root: ROOT, store: s1 });
+    await createKnowledgeBase({ store: s1 });
 
     const store = new PostgresBundleStore(pool, ROOT);
-    const kb = await KnowledgeBase.open({ root: ROOT, store });
+    const kb = await openKnowledgeBase({ store });
 
-    await store.write("concepts/no-type.md", "---\ntitle: Bad\n---\nNo type.\n");
+    const snapshot = await store.snapshot();
+    await store.commit({
+      expectedRevision: snapshot.revision,
+      writes: [{ path: "concepts/no-type.md", content: "---\ntitle: Bad\n---\nNo type.\n" }],
+      deletes: [],
+    });
 
     const validation = await kb.validate();
     assert.ok(validation.errors.some((e) => e.code === "missing_type"));
@@ -202,7 +231,7 @@ test("PostgresBundleStore + KnowledgeBase E2E", async (t) => {
 
   await t.test("synthesize with custom GEO prompt", async () => {
     const s1 = new PostgresBundleStore(pool, ROOT);
-    const kb0 = await KnowledgeBase.create({ root: ROOT, store: s1 });
+    const kb0 = await createKnowledgeBase({ store: s1 });
     await kb0.ingest({
       path: { kind: "text", text: "# Source\n\nGEO market data.", title: "Source", contentType: "text/plain" },
     });
@@ -235,7 +264,7 @@ test("PostgresBundleStore + KnowledgeBase E2E", async (t) => {
     });
 
     const store = new PostgresBundleStore(pool, ROOT);
-    const kb = await KnowledgeBase.open({ root: ROOT, store, llm });
+    const kb = await openKnowledgeBase({ store, llm });
 
     const result = await kb.synthesize({
       query: "GEO 竞品",
@@ -255,10 +284,10 @@ test("PostgresBundleStore + KnowledgeBase E2E", async (t) => {
 
   await t.test("listConcepts filters by type", async () => {
     const s1 = new PostgresBundleStore(pool, ROOT);
-    await KnowledgeBase.create({ root: ROOT, store: s1 });
+    await createKnowledgeBase({ store: s1 });
 
     const store = new PostgresBundleStore(pool, ROOT);
-    const kb = await KnowledgeBase.open({ root: ROOT, store });
+    const kb = await openKnowledgeBase({ store });
 
     await kb.writeConcept({ path: "concepts/a.md", type: "Brand Profile", title: "A", body: "# A\n" });
     await kb.writeConcept({ path: "concepts/b.md", type: "Customer Case", title: "B", body: "# B\n" });
@@ -273,11 +302,11 @@ test("PostgresBundleStore + KnowledgeBase E2E", async (t) => {
 
   await t.test("export copies all documents to filesystem", async () => {
     const s1 = new PostgresBundleStore(pool, ROOT);
-    const kb0 = await KnowledgeBase.create({ root: ROOT, store: s1 });
+    const kb0 = await createKnowledgeBase({ store: s1 });
     await kb0.writeConcept({ path: "concepts/x.md", type: "Concept", title: "X", body: "# X\n" });
 
     const store = new PostgresBundleStore(pool, ROOT);
-    const kb = await KnowledgeBase.open({ root: ROOT, store });
+    const kb = await openKnowledgeBase({ store });
     const dest = await mkdtemp(join(tmpdir(), "pg-export-"));
 
     try {
@@ -292,7 +321,7 @@ test("PostgresBundleStore + KnowledgeBase E2E", async (t) => {
 
   await t.test("log records operations", async () => {
     const s1 = new PostgresBundleStore(pool, ROOT);
-    await KnowledgeBase.create({ root: ROOT, store: s1 });
+    await createKnowledgeBase({ store: s1 });
 
     const store = new PostgresBundleStore(pool, ROOT);
     const logContent = await store.read("log.md");
@@ -302,10 +331,10 @@ test("PostgresBundleStore + KnowledgeBase E2E", async (t) => {
   await t.test("tenant isolation", async () => {
     const storeA = new PostgresBundleStore(pool, "tenant://alpha/kb");
     await storeA.init();
-    await storeA.write("sources/a.md", "# Alpha");
+    await storeA.commit({ expectedRevision: "0", writes: [{ path: "sources/a.md", content: "# Alpha" }], deletes: [] });
     const storeB = new PostgresBundleStore(pool, "tenant://beta/kb");
     await storeB.init();
-    await storeB.write("sources/b.md", "# Beta");
+    await storeB.commit({ expectedRevision: "0", writes: [{ path: "sources/b.md", content: "# Beta" }], deletes: [] });
 
     assert.equal(await storeA.exists("sources/b.md"), false);
     assert.equal(await storeB.exists("sources/a.md"), false);
@@ -313,35 +342,50 @@ test("PostgresBundleStore + KnowledgeBase E2E", async (t) => {
 
   await t.test("large content round-trip", async () => {
     const s1 = new PostgresBundleStore(pool, ROOT);
-    await KnowledgeBase.create({ root: ROOT, store: s1 });
+    await createKnowledgeBase({ store: s1 });
 
     const store = new PostgresBundleStore(pool, ROOT);
     const large = "# Large\n\n" + "x".repeat(100_000) + "\n";
-    await store.write("sources/large.md", large);
+    const snapshot = await store.snapshot();
+    await store.commit({
+      expectedRevision: snapshot.revision,
+      writes: [{ path: "sources/large.md", content: large }],
+      deletes: [],
+    });
     assert.equal(await store.read("sources/large.md"), large);
   });
 
-  await t.test("concurrent writes", async () => {
+  await t.test("concurrent commits reject stale writers", async () => {
     const s1 = new PostgresBundleStore(pool, ROOT);
-    await KnowledgeBase.create({ root: ROOT, store: s1 });
+    await createKnowledgeBase({ store: s1 });
 
     const store = new PostgresBundleStore(pool, ROOT);
-    const writes = [];
-    for (let i = 0; i < 20; i++) {
-      writes.push(store.write(`sources/c-${i}.md`, `# ${i}`));
-    }
-    await Promise.all(writes);
-    const paths = await store.listMarkdownPaths();
-    assert.ok(paths.filter((p) => p.startsWith("sources/c-")).length === 20);
+    const snapshot = await store.snapshot();
+    const outcomes = await Promise.allSettled(
+      Array.from({ length: 20 }, (_, index) =>
+        store.commit({
+          expectedRevision: snapshot.revision,
+          writes: [{ path: `sources/c-${index}.md`, content: `# ${index}` }],
+          deletes: [],
+        }),
+      ),
+    );
+    assert.equal(outcomes.filter((outcome) => outcome.status === "fulfilled").length, 1);
+    assert.equal((await store.listMarkdownPaths()).filter((path) => path.startsWith("sources/c-")).length, 1);
   });
 
   await t.test("pool resilience", async () => {
     const s1 = new PostgresBundleStore(pool, ROOT);
-    await KnowledgeBase.create({ root: ROOT, store: s1 });
+    await createKnowledgeBase({ store: s1 });
 
     const store = new PostgresBundleStore(pool, ROOT);
     for (let i = 0; i < 10; i++) {
-      await store.write(`sources/p-${i}.md`, `# Pool ${i}`);
+      const snapshot = await store.snapshot();
+      await store.commit({
+        expectedRevision: snapshot.revision,
+        writes: [{ path: `sources/p-${i}.md`, content: `# Pool ${i}` }],
+        deletes: [],
+      });
       assert.equal(await store.read(`sources/p-${i}.md`), `# Pool ${i}`);
     }
   });

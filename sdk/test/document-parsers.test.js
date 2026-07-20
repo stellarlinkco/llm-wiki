@@ -15,7 +15,7 @@ import {
   docxFixture,
   pptxFixture,
   AnthropicProvider,
-  KnowledgeBase,
+  createKnowledgeBase,
   ConfigurationError,
   DefaultSourceParser,
   OpenAIProvider,
@@ -27,7 +27,7 @@ import { setPdfParserFactoryForTesting } from "../dist/infrastructure/parsers/pd
 
 test("static URL ingest dispatches HTML, text, JSON, and PDF by fetched content type into searchable sources", async () => {
   const root = await tempRoot();
-  const kb = await KnowledgeBase.create({ root });
+  const kb = await createKnowledgeBase({ root });
 
   await withUrlRequester(
     {
@@ -69,7 +69,7 @@ test("PDF text-layer file ingests and becomes searchable", async () => {
   const source = join(sourceRoot, "partner-guide.pdf");
   await writeFile(source, pdfFixture("Partner PDF guide covers zircon renewal playbook."));
 
-  const kb = await KnowledgeBase.create({ root });
+  const kb = await createKnowledgeBase({ root });
   const changeSet = await kb.ingest({ path: source });
   const sourceDoc = await readFile(join(root, "sources", "partner-guide.md"), "utf8");
   const results = await kb.search("zircon renewal");
@@ -88,7 +88,7 @@ test("DOCX fixture ingests and becomes searchable", async () => {
   assert.match(parsed.body, /Operations Handbook/);
   assert.match(parsed.body, /DOCX content says cobalt renewal owners coordinate launch readiness/);
 
-  const kb = await KnowledgeBase.create({ root });
+  const kb = await createKnowledgeBase({ root });
   const changeSet = await kb.ingest({ path: source });
   const sourceDoc = await readFile(join(root, "sources", "operations-handbook.md"), "utf8");
   const results = await kb.search("cobalt renewal launch readiness");
@@ -109,7 +109,7 @@ test("PPTX fixture ingests slide sections and becomes searchable", async () => {
   assert.match(parsed.body, /Quarterly Roadmap/);
   assert.match(parsed.body, /## Slide 2/);
 
-  const kb = await KnowledgeBase.create({ root });
+  const kb = await createKnowledgeBase({ root });
   const changeSet = await kb.ingest({ path: source });
   const sourceDoc = await readFile(join(root, "sources", "roadmap-deck.md"), "utf8");
   const results = await kb.search("iris renewal training");
@@ -128,7 +128,7 @@ test("PDF without a text layer fails safely and writes no source document", asyn
   const source = join(sourceRoot, "scanned.pdf");
   await writeFile(source, pdfFixture(""));
 
-  const kb = await KnowledgeBase.create({ root });
+  const kb = await createKnowledgeBase({ root });
   const changeSet = await kb.ingest({ path: source });
 
   assert.equal(changeSet.created.length, 0);
@@ -189,7 +189,7 @@ test("anonymous binary buffer identity preserves legacy base64-derived source_id
 
   try {
     const root = await tempRoot();
-    const kb = await KnowledgeBase.create({ root });
+    const kb = await createKnowledgeBase({ root });
     const result = await kb.ingest({
       path: {
         kind: "buffer",
@@ -344,7 +344,7 @@ test("image, audio, and video sources fail unsupported without writing source do
       filename,
     );
 
-    const kb = await KnowledgeBase.create({ root });
+    const kb = await createKnowledgeBase({ root });
     const changeSet = await kb.ingest({ path: source });
 
     assert.equal(changeSet.created.length, 0, filename);

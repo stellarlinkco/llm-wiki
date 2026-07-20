@@ -20,7 +20,8 @@ The `@llm-wiki/sdk` TypeScript SDK manages the full knowledge-base lifecycle:
 - **Ingest** — source parsing (URLs, files, buffers → Markdown with YAML frontmatter)
 - **Search** — MiniSearch-based full-text search over bundle content
 - **Synthesize** — LLM-driven concept generation from retrieved bundle context
-- **Query** — LLM-powered Q&A with citation-filtered bundle context
+- **Maintain** — reviewable, revision-bound LLM maintenance plans with guarded apply
+- **Query** — LLM-powered Q&A with filters, bounded context, runtime controls, and citation-filtered bundle context
 - **Validate** — OKF schema, frontmatter, and link integrity checks
 - **Export** — safe bundle copy to external destinations
 
@@ -38,14 +39,20 @@ my-wiki/
 
 ## Quick Start
 
+The package is not published to an npm registry yet. Install from the workspace for development, or build a tarball for an isolated consumer:
+
 ```bash
-npm install @llm-wiki/sdk
+cd sdk
+npm run build
+npm pack
+# In the consuming project:
+npm install /absolute/path/to/llm-wiki-sdk-0.1.0.tgz
 ```
 
 ```ts
-import { KnowledgeBase, OpenAIProvider } from "@llm-wiki/sdk";
+import { createKnowledgeBase, OpenAIProvider } from "@llm-wiki/sdk";
 
-const kb = await KnowledgeBase.create({
+const kb = await createKnowledgeBase({
   root: "./my-wiki",
   llm: new OpenAIProvider({
     apiKey: process.env.OPENAI_API_KEY!,
@@ -73,6 +80,22 @@ await kb.writeIndex({
   description: "Generated from public source documents and SDK-synthesized concepts.",
 });
 
+// Review then atomically apply evidence-backed maintenance
+const plan = await kb.maintainer().plan({
+  mode: "update",
+  query: "company policies",
+  instructions: "Propose evidence-backed changes only.",
+  policy: { maxChanges: 5 },
+});
+await kb.maintainer().apply(plan);
+
+// Ask with deterministic filters and a bounded context
+const answer = await kb.query("What does the policy require?", {
+  filters: { type: "Source Document", sourceScope: "company" },
+  context: { maxDocuments: 5, maxCharacters: 12_000 },
+  runtime: { maxOutputTokens: 500, correlationId: "policy-query" },
+});
+
 // Validate bundle integrity
 const report = await kb.validate();
 console.log(report.valid ? "OK" : report.errors);
@@ -94,7 +117,9 @@ await kb.export({ path: "./backup" });
 
 - **MiniSearch** full-text search with typo tolerance and prefix matching
 - **Relevance scoring** with title boost
-- **Citation integrity** — `query()` restricts citations to paths actually in the retrieved bundle
+- **Filters and bounded context** — type, tags, source scope, metadata, and deterministic retained/truncated context metadata
+- **Citation integrity** — `query()` restricts citations to the final retained bundle paths
+- **Runtime controls** — cancellation, deadline, output-token budget, and transient correlation metadata flow to providers
 - **Deterministic independence** — search, validate, status, export work without an LLM provider
 
 ## Architecture Design
@@ -103,17 +128,19 @@ Follows **ports-and-adapters** (hexagonal) layering:
 
 ```
 sdk/src/
-├── domain/              # Inner ring: types, interfaces, errors — zero deps
-│   ├── types.ts         # Public contracts: KnowledgeBaseOptions, ChangeSet, ...
-│   └── errors.ts        # Domain errors: ConfigurationError, ParserError
+├── domain/              # Inner ring: ports, errors, pure OKF rules
+│   ├── types.ts         # Public contracts: KnowledgeBaseDependencies, ChangeSet, ...
+│   ├── errors.ts        # Domain errors: ConfigurationError, ParserError
+│   └── markdown.ts      # Pure OKF/frontmatter/Markdown rules
 ├── application/         # Middle ring: use-case orchestration
 │   ├── knowledge-base.ts  # KnowledgeBase facade
-│   ├── helpers.ts         # Shared utilities
-│   └── search.ts          # Tokenization + scoring helpers
+│   ├── wiki-maintainer.ts # Serializable maintenance plan/apply service
+│   ├── retrieval.ts       # Bounded, multi-intent retrieval orchestration
+│   └── llm-runtime.ts     # Cancellation/deadline/budget request controls
 └── infrastructure/      # Outer ring: concrete adapters
     ├── filesystem.ts       # atomicWrite, path utilities
     ├── filesystem-store.ts # Bundle store (OKF file layout)
-    ├── markdown.ts         # Markdown/frontmatter parse + serialize
+    ├── node-composition.ts # Default Node adapter composition
     ├── local-search.ts     # MiniSearch adapter
     ├── source-parser.ts    # Composite source parser
     ├── parsers/            # Format-specific parsers (PDF, DOCX, PPTX, HTML, ...)
@@ -125,10 +152,10 @@ Dependency direction: `Infrastructure → Application → Domain` (inner ring ha
 ## Testing
 
 ```bash
-cd sdk
-npm install
-npm test          # 93 tests via node:test
-npm run typecheck # strict TypeScript
+just setup
+just check
+just test-coverage
+just test-guardrails
 ```
 
 Test files by surface:
@@ -142,7 +169,7 @@ Test files by surface:
 
 ### Packaged SDK E2E
 
-Before release, build and pack `sdk`, install the generated tarball into a temporary Node app, import `@llm-wiki/sdk`, then exercise `create → ingest → search → query → validate → export`. Keep evidence when doing formal E2E QA.
+`test/pack-consumer.test.js` builds and packs `sdk`, installs the generated tarball into an isolated Node app, then verifies `create → sync → maintenance plan/apply → filtered query/citation check → source removal/stale repair → validate → export`. Registry publication is deliberately separate from this tarball acceptance test.
 
 Live OpenAI/Anthropic API calls are not part of the default local test suite. Treat them as separate provider-boundary E2E checks requiring safe sandbox credentials.
 
@@ -155,16 +182,11 @@ npm run demo:create-kb
 
 The demo builds the SDK, creates an isolated knowledge-base directory under `/tmp`, ingests a markdown source, runs search, validates the OKF bundle, and prints a JSON summary with the generated root path.
 
-## Usage with Claude Code
+## Release status
 
-Install `SKILL.md` as a Claude Code skill to synthesize, cross-reference, and query a knowledge base with natural language. The Skill orchestrates SDK operations and LLM synthesis on top of a deterministic bundle:
+`@llm-wiki/sdk` is currently an **unpublished workspace package**. The supported installation paths are a workspace dependency or a tarball built with `npm pack`. A registry release, npm scope ownership, version selection, git tag, and release notes remain an explicit human-authorized operation; this repository does not yet configure changesets as its release mechanism.
 
-```
-/llm-wiki init ./research --name "AI Papers"
-/llm-wiki ingest ~/papers/attention.pdf
-/llm-wiki query "What's the difference between transformers and RNNs?"
-/llm-wiki lint
-```
+`SKILL.md` is an optional agent integration guide, not an SDK CLI. The package does not ship `/llm-wiki` commands.
 
 ## Inspiration
 

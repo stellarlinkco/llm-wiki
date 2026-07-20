@@ -11,3 +11,5 @@ coverage/
 *.tsbuildinfo
 .claude/settings.local.json
 sdk/dist/
+wiki/
+sdk/dist/

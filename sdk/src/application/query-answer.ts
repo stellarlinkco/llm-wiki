@@ -1,8 +1,4 @@
-import {
-  extractBundleCitationMentions,
-  isExternalLink,
-  normalizeBundleCitationPath,
-} from "../infrastructure/markdown.js";
+import { extractBundleCitationMentions, isExternalLink, normalizeBundleCitationPath } from "../domain/markdown.js";
 
 const BARE_EXTERNAL_URL_PATTERN = /(^|[\s([{:])((?:[a-z][a-z0-9+.-]*:\/\/|\/\/)[^\s<>"'`)\]}]+)/gi;
 

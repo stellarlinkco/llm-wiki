@@ -1,4 +1,14 @@
-import { test, assert, readFile, writeFile, join, tempRoot, KnowledgeBase } from "./helpers.js";
+import {
+  test,
+  assert,
+  readFile,
+  writeFile,
+  readdir,
+  join,
+  tempRoot,
+  createKnowledgeBase,
+  openKnowledgeBase,
+} from "./helpers.js";
 
 test("deterministic public workflow runs without an LLM provider", async () => {
   const root = await tempRoot();
@@ -7,8 +17,8 @@ test("deterministic public workflow runs without an LLM provider", async () => {
   const source = join(sourceRoot, "operations.md");
   await writeFile(source, "# Operations\n\nRunbooks describe deterministic SDK workflows.\n", "utf8");
 
-  await KnowledgeBase.create({ root });
-  const kb = await KnowledgeBase.open({ root });
+  await createKnowledgeBase({ root });
+  const kb = await openKnowledgeBase({ root });
   const ingest = await kb.ingest({ path: source });
   const write = await kb.writeConcept({
     path: "concepts/operations.md",
@@ -37,9 +47,36 @@ test("deterministic public workflow runs without an LLM provider", async () => {
   assert.match(await readFile(join(exportRoot, "concepts", "operations.md"), "utf8"), /^type: Runbook$/m);
 });
 
+test("openKnowledgeBase rejects a missing filesystem root without creating it", async () => {
+  const parent = await tempRoot();
+  const missingRoot = join(parent, "missing-bundle");
+
+  await assert.rejects(() => openKnowledgeBase({ root: missingRoot }), /Bundle root does not exist/);
+  await assert.rejects(() => readdir(missingRoot), { code: "ENOENT" });
+});
+
+test("search rejects requested filters unsupported by an injected adapter", async () => {
+  const root = await tempRoot();
+  const search = {
+    async publish() {},
+    async activeRevision() {
+      return undefined;
+    },
+    async search() {
+      return [];
+    },
+  };
+  const kb = await createKnowledgeBase({ root, search });
+
+  await assert.rejects(
+    () => kb.search("company", { filters: { type: "Company" } }),
+    (error) => error instanceof Error && error.name === "SearchCapabilityError",
+  );
+});
+
 test("MiniSearch is the default search path and custom SearchAdapters are explicit", async () => {
   const defaultRoot = await tempRoot();
-  const defaultKb = await KnowledgeBase.create({ root: defaultRoot });
+  const defaultKb = await createKnowledgeBase({ root: defaultRoot });
   await defaultKb.writeConcept({
     path: "concepts/products.md",
     title: "Product Portfolio",
@@ -51,9 +88,14 @@ test("MiniSearch is the default search path and custom SearchAdapters are explic
 
   const customRoot = await tempRoot();
   const indexed = [];
+  let revision;
   const search = {
-    async index(documents) {
-      indexed.push(...documents);
+    async publish(publication) {
+      revision = publication.revision;
+      indexed.push(...publication.documents);
+    },
+    async activeRevision() {
+      return revision;
     },
     async search(query, options) {
       return [
@@ -67,12 +109,9 @@ test("MiniSearch is the default search path and custom SearchAdapters are explic
         },
       ];
     },
-    async exists() {
-      return indexed.length > 0;
-    },
   };
 
-  const customKb = await KnowledgeBase.create({ root: customRoot, search });
+  const customKb = await createKnowledgeBase({ root: customRoot, search });
   await customKb.writeConcept({
     path: "concepts/custom.md",
     title: "Custom",

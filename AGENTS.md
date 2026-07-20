@@ -20,14 +20,14 @@ Same logic must have exactly one implementation in the repo. Version evolution b
 
 ### Enforcement
 
-| Rule | Enforced by |
-|------|-------------|
-| Forbidden suffixes | `.git-hooks/check-naming.sh` (pre-commit hook) |
-| Duplicate code | `jscpd` (`.jscpd.json`) — CI fails if duplication > 2% |
-| Dead code | `knip` (`knip.config.ts`) in pre-commit + CI |
-| Commented-out code | ESLint `no-commented-out-code` rule |
-| Scratchpad dirs | `.git-hooks/check-naming.sh` (pre-commit hook) |
-| Conventional commits | `commitlint` (`commitlint.config.js`) |
+| Rule                 | Enforced by                                            |
+| -------------------- | ------------------------------------------------------ |
+| Forbidden suffixes   | `.git-hooks/check-naming.sh` (pre-commit hook)         |
+| Duplicate code       | `jscpd` (`.jscpd.json`) — CI fails if duplication > 2% |
+| Dead code            | `knip` (`knip.config.ts`) in pre-commit + CI           |
+| Commented-out code   | ESLint `no-commented-out-code` rule                    |
+| Scratchpad dirs      | `.git-hooks/check-naming.sh` (pre-commit hook)         |
+| Conventional commits | `commitlint` (`commitlint.config.js`)                  |
 
 Every row above points at a tool that actually runs. If a tool is not wired, that row is a gap: wire it in the same change, or move the rule to the Enforcement Index as `review-only` so nobody mistakes it for a machine check.
 
@@ -44,19 +44,19 @@ LLM Wiki builds persistent, compounding knowledge bases for LLM-assisted work. T
 
 ## Stack & Versions
 
-| Layer | Choice | Version | Why |
-|-------|--------|---------|-----|
-| Language | TypeScript (ESM) | ≥5.5 (strict) | ESM-first, `NodeNext` resolution |
-| Runtime | Node.js | ≥20.19.0 | `engines.node` in `sdk/package.json` |
-| Package mgr | npm | — | `package-lock.json` committed |
-| Build | tsc | — | `sdk/tsconfig.json` |
-| Test runner | node:test | — | `node --test` with `node:assert/strict` |
-| Linter | ESLint 9 (flat config) | — | `sdk/eslint.config.mjs` |
-| Formatter | Prettier | — | `.prettierrc.json` |
-| Dead code | knip | — | `knip.config.ts` |
-| Duplicate code | jscpd | — | `.jscpd.json` |
-| Reference docs | Karpathy LLM Wiki gist, Google Cloud OKF announcement | — | `docs/karpathy-llm-wiki-gist.md`, `docs/okf-google-cloud-blog.md` |
-| Release | changesets | — | conventional-commit-driven |
+| Layer          | Choice                                                | Version       | Why                                                                       |
+| -------------- | ----------------------------------------------------- | ------------- | ------------------------------------------------------------------------- |
+| Language       | TypeScript (ESM)                                      | ≥5.5 (strict) | ESM-first, `NodeNext` resolution                                          |
+| Runtime        | Node.js                                               | ≥20.19.0      | `engines.node` in `sdk/package.json`                                      |
+| Package mgr    | npm                                                   | —             | `package-lock.json` committed                                             |
+| Build          | tsc                                                   | —             | `sdk/tsconfig.json`                                                       |
+| Test runner    | node:test                                             | —             | `node --test` with `node:assert/strict`                                   |
+| Linter         | ESLint 9 (flat config)                                | —             | `sdk/eslint.config.mjs`                                                   |
+| Formatter      | Prettier                                              | —             | `.prettierrc.json`                                                        |
+| Dead code      | knip                                                  | —             | `knip.config.ts`                                                          |
+| Duplicate code | jscpd                                                 | —             | `.jscpd.json`                                                             |
+| Reference docs | Karpathy LLM Wiki gist, Google Cloud OKF announcement | —             | `docs/karpathy-llm-wiki-gist.md`, `docs/okf-google-cloud-blog.md`         |
+| Release        | human-authorized npm publish                          | —             | tarball acceptance is local; registry release is a separate approval gate |
 
 ### Dependency policy
 
@@ -111,11 +111,11 @@ sdk/
 
 ### Module Boundaries
 
-| Layer | Path | May import from | Must NOT import |
-|-------|------|----------------|-----------------|
-| Domain | `sdk/src/domain/` | — | application, infrastructure |
-| Application | `sdk/src/application/` | domain | infrastructure |
-| Infrastructure | `sdk/src/infrastructure/` | domain, application | — |
+| Layer          | Path                      | May import from     | Must NOT import             |
+| -------------- | ------------------------- | ------------------- | --------------------------- |
+| Domain         | `sdk/src/domain/`         | —                   | application, infrastructure |
+| Application    | `sdk/src/application/`    | domain              | infrastructure              |
+| Infrastructure | `sdk/src/infrastructure/` | domain, application | —                           |
 
 Boundaries enforced by `eslint` `import/no-restricted-paths` (`sdk/eslint.config.mjs`).
 
@@ -131,19 +131,19 @@ cd sdk && npm ci
 
 All commands route through `just` (`justfile` at repo root).
 
-| Task | Command |
-|------|---------|
-| Setup | `just setup` |
-| Run all checks | `just check` |
-| Build | `just build` |
-| Run tests | `just test` |
-| Type-check | `just typecheck` |
-| Lint | `just lint` |
-| Format | `just fmt` |
-| Format check | `just fmt-check` |
-| Dead code | `just dead-code` |
-| Duplicate code | `just duplicate-code` |
-| Coverage | `just test-coverage` |
+| Task                | Command                |
+| ------------------- | ---------------------- |
+| Setup               | `just setup`           |
+| Run all checks      | `just check`           |
+| Build               | `just build`           |
+| Run tests           | `just test`            |
+| Type-check          | `just typecheck`       |
+| Lint                | `just lint`            |
+| Format              | `just fmt`             |
+| Format check        | `just fmt-check`       |
+| Dead code           | `just dead-code`       |
+| Duplicate code      | `just duplicate-code`  |
+| Coverage            | `just test-coverage`   |
 | Guardrail self-test | `just test-guardrails` |
 
 ### Environment
@@ -154,17 +154,17 @@ All commands route through `just` (`justfile` at repo root).
 
 ## Verification Matrix
 
-| Surface | Verify with | Command | Evidence required |
-|---------|-------------|---------|-------------------|
-| Type system | tsc --noEmit | `just typecheck` | exit 0 |
-| Unit + integration tests | node:test | `just test` | 93 passed, exit 0 |
-| Lint | ESLint | `just lint` | 0 warnings |
-| Format | Prettier --check | `just fmt-check` | no diff |
-| Dead code | knip | `just dead-code` | no output |
-| Duplicate code | jscpd | `just duplicate-code` | ≤ 2% |
-| Coverage | c8 | `just test-coverage` | ≥ 90% |
-| SDK smoke | npm run demo:create-kb | `just build && node sdk/examples/create-knowledge-base.mjs` | exit 0 + output |
-| Guardrails | test-guardrails.sh | `just test-guardrails` | every guard PASS |
+| Surface                  | Verify with            | Command                                                     | Evidence required                   |
+| ------------------------ | ---------------------- | ----------------------------------------------------------- | ----------------------------------- |
+| Type system              | tsc --noEmit           | `just typecheck`                                            | exit 0                              |
+| Unit + integration tests | node:test              | `just test`                                                 | current named corpus passes, exit 0 |
+| Lint                     | ESLint                 | `just lint`                                                 | 0 warnings                          |
+| Format                   | Prettier --check       | `just fmt-check`                                            | no diff                             |
+| Dead code                | knip                   | `just dead-code`                                            | no output                           |
+| Duplicate code           | jscpd                  | `just duplicate-code`                                       | ≤ 2%                                |
+| Coverage                 | c8                     | `just test-coverage`                                        | ≥ 90%                               |
+| SDK smoke                | npm run demo:create-kb | `just build && node sdk/examples/create-knowledge-base.mjs` | exit 0 + output                     |
+| Guardrails               | test-guardrails.sh     | `just test-guardrails`                                      | every guard PASS                    |
 
 Every command in this table resolves to a real `justfile` recipe. A surface with no verification command means changes to it are review-only, and the PR must say so.
 
@@ -221,14 +221,14 @@ AI-generated code commonly gets these wrong in this codebase:
 
 These paths require human white-box review on every change:
 
-| Path | Reason |
-|------|--------|
-| `sdk/src/infrastructure/providers/` | LLM API calls, API key handling, vendor client dependencies |
-| `sdk/src/infrastructure/filesystem.ts` | File I/O, atomic writes, path traversal risk |
-| `sdk/src/domain/types.ts` | Public API contracts — backward compatibility critical |
-| `sdk/src/index.ts` | Public barrel exports — controls what consumers see |
-| `sdk/src/application/knowledge-base.ts` `query()` | Citation filtering, LLM synthesis — correctness critical |
-| `sdk/src/application/knowledge-base.ts` `export()` | File export, path safety, destination validation |
+| Path                                               | Reason                                                      |
+| -------------------------------------------------- | ----------------------------------------------------------- |
+| `sdk/src/infrastructure/providers/`                | LLM API calls, API key handling, vendor client dependencies |
+| `sdk/src/infrastructure/filesystem.ts`             | File I/O, atomic writes, path traversal risk                |
+| `sdk/src/domain/types.ts`                          | Public API contracts — backward compatibility critical      |
+| `sdk/src/index.ts`                                 | Public barrel exports — controls what consumers see         |
+| `sdk/src/application/knowledge-base.ts` `query()`  | Citation filtering, LLM synthesis — correctness critical    |
+| `sdk/src/application/knowledge-base.ts` `export()` | File export, path safety, destination validation            |
 
 Enforced by `.github/CODEOWNERS` (server-side gate) and listed here for agent awareness. Agents must flag any diff touching a critical path for human review.
 
@@ -273,29 +273,29 @@ Every PR must include runtime evidence in the `## Runtime evidence` section:
 
 ## Enforcement Index
 
-| Guard | Level | Enforced by | Scope |
-|-------|-------|-------------|-------|
-| Forbidden naming suffixes | block | `.git-hooks/check-naming.sh` | pre-commit |
-| Scratchpad directory guard | block | `.git-hooks/check-naming.sh` | pre-commit |
-| Claude Code write-time naming | block | `.claude/settings.json` + `.claude/hooks/pre-write-naming.sh` | Claude Code sessions only |
-| Secret scanning | block | gitleaks (pre-commit) + CI `layer5-secret-scan` | pre-commit + CI |
-| SAST | block | Semgrep (manual — configure at `https://semgrep.dev`) | CI |
-| Conventional commits | block | `commitlint` (`commitlint.config.js`) | commit-msg hook |
-| ESLint (lint + naming convention) | block | `sdk/eslint.config.mjs` | pre-commit + CI |
-| Prettier (formatting) | block | `.prettierrc.json` | pre-commit + CI |
-| TypeScript strict mode | block | `sdk/tsconfig.json` | CI `just typecheck` |
-| Dead code (knip) | block | `knip.config.ts` | pre-commit + CI |
-| Duplicate code (jscpd) | block | `.jscpd.json` | CI |
-| Coverage ≥ 90% | block | c8 + CI `layer2-unit-tests` | CI |
-| PR diff ≤ 400 lines | block | CI `layer6-diff-size-guard` | CI |
-| Module boundary (no-cross-layer) | block | `sdk/eslint.config.mjs` `import/no-restricted-paths` | CI |
-| Circular imports | block | `sdk/eslint.config.mjs` `import/no-cycle` | CI |
-| Branch protection (main) | gate | GitHub branch protection rules — run: `gh api repos/{owner}/{repo}/branches/main/protection` | server-side |
-| Required status checks | gate | GitHub branch protection — configure via repo Settings > Branches | server-side |
-| Required PR reviews | gate | GitHub branch protection | server-side |
-| Linear history | gate | GitHub branch protection (no merge commits) | server-side |
-| Force-push blocked | block | `.claude/settings.json` deny rules | Claude Code sessions |
-| `--no-verify` blocked | block | `.claude/settings.json` deny rules | Claude Code sessions |
-| `.env` files blocked | block | `.claude/settings.json` deny rules | Claude Code sessions |
+| Guard                             | Level | Enforced by                                                                                  | Scope                     |
+| --------------------------------- | ----- | -------------------------------------------------------------------------------------------- | ------------------------- |
+| Forbidden naming suffixes         | block | `.git-hooks/check-naming.sh`                                                                 | pre-commit                |
+| Scratchpad directory guard        | block | `.git-hooks/check-naming.sh`                                                                 | pre-commit                |
+| Claude Code write-time naming     | block | `.claude/settings.json` + `.claude/hooks/pre-write-naming.sh`                                | Claude Code sessions only |
+| Secret scanning                   | block | gitleaks (pre-commit) + CI `layer5-secret-scan`                                              | pre-commit + CI           |
+| SAST                              | block | Semgrep (manual — configure at `https://semgrep.dev`)                                        | CI                        |
+| Conventional commits              | block | `commitlint` (`commitlint.config.js`)                                                        | commit-msg hook           |
+| ESLint (lint + naming convention) | block | `sdk/eslint.config.mjs`                                                                      | pre-commit + CI           |
+| Prettier (formatting)             | block | `.prettierrc.json`                                                                           | pre-commit + CI           |
+| TypeScript strict mode            | block | `sdk/tsconfig.json`                                                                          | CI `just typecheck`       |
+| Dead code (knip)                  | block | `knip.config.ts`                                                                             | pre-commit + CI           |
+| Duplicate code (jscpd)            | block | `.jscpd.json`                                                                                | CI                        |
+| Coverage ≥ 90%                    | block | c8 + CI `layer2-unit-tests`                                                                  | CI                        |
+| PR diff ≤ 400 lines               | block | CI `layer6-diff-size-guard`                                                                  | CI                        |
+| Module boundary (no-cross-layer)  | block | `sdk/eslint.config.mjs` `import/no-restricted-paths`                                         | CI                        |
+| Circular imports                  | block | `sdk/eslint.config.mjs` `import/no-cycle`                                                    | CI                        |
+| Branch protection (main)          | gate  | GitHub branch protection rules — run: `gh api repos/{owner}/{repo}/branches/main/protection` | server-side               |
+| Required status checks            | gate  | GitHub branch protection — configure via repo Settings > Branches                            | server-side               |
+| Required PR reviews               | gate  | GitHub branch protection                                                                     | server-side               |
+| Linear history                    | gate  | GitHub branch protection (no merge commits)                                                  | server-side               |
+| Force-push blocked                | block | `.claude/settings.json` deny rules                                                           | Claude Code sessions      |
+| `--no-verify` blocked             | block | `.claude/settings.json` deny rules                                                           | Claude Code sessions      |
+| `.env` files blocked              | block | `.claude/settings.json` deny rules                                                           | Claude Code sessions      |
 
 Every row in this index maps to an existing config file, hook script, or documented external setting. No phantom enforcement.

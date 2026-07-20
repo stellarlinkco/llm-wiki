@@ -12,6 +12,61 @@ export class ValidationError extends Error {
   }
 }
 
+export class RevisionConflictError extends Error {
+  constructor(
+    readonly expectedRevision: string,
+    readonly currentRevision: string,
+  ) {
+    super(`Bundle revision conflict: expected '${expectedRevision}', current '${currentRevision}'.`);
+    this.name = "RevisionConflictError";
+  }
+}
+
+export class SearchCapabilityError extends Error {
+  constructor(readonly missing: string[]) {
+    super(`Search adapter does not support requested filters: ${missing.join(", ")}.`);
+    this.name = "SearchCapabilityError";
+  }
+}
+
+export class LLMRequestAbortedError extends Error {
+  constructor() {
+    super("LLM request was aborted.");
+    this.name = "LLMRequestAbortedError";
+  }
+}
+
+export class LLMDeadlineExceededError extends Error {
+  constructor() {
+    super("LLM request deadline was exceeded.");
+    this.name = "LLMDeadlineExceededError";
+  }
+}
+
+export class MaintenancePlanError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "MaintenancePlanError";
+  }
+}
+
+export class StaleIndexError extends Error {
+  constructor(
+    readonly bundleRevision: string,
+    readonly activeRevision: string | undefined,
+  ) {
+    super(
+      activeRevision === undefined
+        ? `No active search index exists for Bundle revision '${bundleRevision}'.`
+        : `Search index revision '${activeRevision}' is stale for Bundle revision '${bundleRevision}'.`,
+    );
+    this.name = "StaleIndexError";
+  }
+}
+
 type ParserErrorCode =
   | "UNSUPPORTED_SOURCE"
   | "PARSE_FAILED"

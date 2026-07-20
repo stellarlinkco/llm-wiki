@@ -1,6 +1,6 @@
 import { ParserError } from "../../domain/errors.js";
 import type { ParsedSource } from "../../domain/types.js";
-import { firstPlainLine, normalizeSourceBody } from "../markdown.js";
+import { firstPlainLine, normalizeSourceBody } from "../../domain/markdown.js";
 import type { FormatParser, ResolvedParserInput } from "./shared.js";
 import { extension, hasKnownMediaType, mediaType, parsedMarkdown, sourceContext, sourceName } from "./shared.js";
 

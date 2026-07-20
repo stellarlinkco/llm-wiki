@@ -4,6 +4,7 @@ import {
   readFile,
   writeFile,
   readdir,
+  rm,
   mkdir,
   dirname,
   join,
@@ -14,7 +15,7 @@ import {
   docxFixture,
   pptxFixture,
   AnthropicProvider,
-  KnowledgeBase,
+  createKnowledgeBase,
   ConfigurationError,
   DefaultSourceParser,
   OpenAIProvider,
@@ -29,7 +30,7 @@ test("markdown ingest preserves heading/body and makes content searchable", asyn
   const source = join(sourceRoot, "runbook.md");
   await writeFile(source, "# Incident Runbook\n\nEscalate pager events through the reliability desk.\n", "utf8");
 
-  const kb = await KnowledgeBase.create({ root });
+  const kb = await createKnowledgeBase({ root });
   const changeSet = await kb.ingest({ path: source });
   const sourceDoc = await readFile(join(root, "sources", "runbook.md"), "utf8");
   const results = await kb.search("reliability desk");
@@ -46,7 +47,7 @@ test("plain text ingest wraps markdown-sensitive text and makes it searchable", 
   const source = join(sourceRoot, "support-notes.txt");
   await writeFile(source, "Support desk handles *tier-one* renewals.\nUse <raw> customer notes carefully.\n", "utf8");
 
-  const kb = await KnowledgeBase.create({ root });
+  const kb = await createKnowledgeBase({ root });
   const changeSet = await kb.ingest({ path: source });
   const sourceDoc = await readFile(join(root, "sources", "support-notes.md"), "utf8");
   const results = await kb.search("tier one renewals");
@@ -63,7 +64,7 @@ test("whitespace-only plain text ingest fails EMPTY_SOURCE and writes no source 
   const source = join(sourceRoot, "blank.txt");
   await writeFile(source, " \n\t\r\n", "utf8");
 
-  const kb = await KnowledgeBase.create({ root });
+  const kb = await createKnowledgeBase({ root });
   const changeSet = await kb.ingest({ path: source });
 
   assert.equal(changeSet.created.length, 0);
@@ -83,7 +84,7 @@ test("JSON ingest renders deterministic fenced markdown and makes values searcha
     "utf8",
   );
 
-  const kb = await KnowledgeBase.create({ root });
+  const kb = await createKnowledgeBase({ root });
   const changeSet = await kb.ingest({ path: source });
   const sourceDoc = await readFile(join(root, "sources", "product.md"), "utf8");
   const results = await kb.search("growth analytics activation");
@@ -100,7 +101,7 @@ test("invalid JSON source fails with a typed parser error and no source document
   const source = join(sourceRoot, "broken.json");
   await writeFile(source, '{"owner": "growth"', "utf8");
 
-  const kb = await KnowledgeBase.create({ root });
+  const kb = await createKnowledgeBase({ root });
   const changeSet = await kb.ingest({ path: source });
 
   assert.equal(changeSet.created.length, 0);
@@ -131,7 +132,7 @@ test("HTML ingest extracts readable article markdown and makes it searchable", a
     "utf8",
   );
 
-  const kb = await KnowledgeBase.create({ root });
+  const kb = await createKnowledgeBase({ root });
   const changeSet = await kb.ingest({ path: source });
   const sourceDoc = await readFile(join(root, "sources", "launch.md"), "utf8");
   const results = await kb.search("beta enablement marketing");
@@ -151,7 +152,7 @@ test("HTML parser resolves URL-relative links and strips dangerous links", async
       "https://public.example/docs/page.html": { contentType: "text/html", body: html },
     },
     async () => {
-      const kb = await KnowledgeBase.create({ root });
+      const kb = await createKnowledgeBase({ root });
       const changeSet = await kb.ingest({ path: "https://public.example/docs/page.html" });
       const sourceDoc = await readFile(join(root, "sources", "page.md"), "utf8");
 
@@ -239,7 +240,7 @@ test("empty HTML URL ingest fails EMPTY_SOURCE and writes no source document", a
       },
     },
     async () => {
-      const kb = await KnowledgeBase.create({ root });
+      const kb = await createKnowledgeBase({ root });
       const changeSet = await kb.ingest({ path: "https://public.example/" });
 
       assert.equal(changeSet.created.length, 0);
@@ -422,7 +423,7 @@ test("URL parser rejects special-use IPv4 DNS answers", async () => {
 
 test("failed URL ingest redacts credentials from ChangeSet failed path", async () => {
   const root = await tempRoot();
-  const kb = await KnowledgeBase.create({ root });
+  const kb = await createKnowledgeBase({ root });
   const changeSet = await kb.ingest({ path: "https://user:pass@metadata.attacker.example/doc.txt?token=abc" });
 
   assert.equal(changeSet.failed.length, 1);
@@ -444,7 +445,7 @@ test("URL ingest preserves distinct query-string identities after redaction", as
       },
     },
     async () => {
-      const kb = await KnowledgeBase.create({ root });
+      const kb = await createKnowledgeBase({ root });
       const first = await kb.ingest({ path: "https://user:secret@public.example/report.txt?token=one" });
       const second = await kb.ingest({ path: "https://user:secret@public.example/report.txt?token=two" });
       const sourceFiles = await readdir(join(root, "sources"));
@@ -459,7 +460,7 @@ test("URL ingest preserves distinct query-string identities after redaction", as
 
 test("malformed URL source inputs become ChangeSet failures", async () => {
   const root = await tempRoot();
-  const kb = await KnowledgeBase.create({ root });
+  const kb = await createKnowledgeBase({ root });
   const changeSet = await kb.ingest({ path: { kind: "url", url: "https://@@" } });
 
   assert.equal(changeSet.failed.length, 1);
@@ -468,7 +469,7 @@ test("malformed URL source inputs become ChangeSet failures", async () => {
 
 test("malformed URL failures redact credentials", async () => {
   const root = await tempRoot();
-  const kb = await KnowledgeBase.create({ root });
+  const kb = await createKnowledgeBase({ root });
   const changeSet = await kb.ingest({ path: { kind: "url", url: "https://user:pass@@?token=secret" } });
 
   assert.equal(changeSet.failed.length, 1);
@@ -477,7 +478,7 @@ test("malformed URL failures redact credentials", async () => {
 
 test("malformed URL failures redact credentials before query delimiters", async () => {
   const root = await tempRoot();
-  const kb = await KnowledgeBase.create({ root });
+  const kb = await createKnowledgeBase({ root });
   const changeSet = await kb.ingest({ path: { kind: "url", url: "https://user:pa?ss@public.example/doc" } });
 
   assert.equal(changeSet.failed.length, 1);
@@ -514,7 +515,7 @@ test("URL ingest redacts credentials and query tokens from source frontmatter", 
       },
     },
     async () => {
-      const kb = await KnowledgeBase.create({ root });
+      const kb = await createKnowledgeBase({ root });
       const changeSet = await kb.ingest({ path: "https://user:secret@public.example/report.txt?token=secret#frag" });
       const sourceDoc = await readFile(join(root, "sources", "report.md"), "utf8");
 
@@ -565,5 +566,27 @@ test("parser web dependencies stay out of domain and application modules", async
 
   for (const content of [application, domainTypes, domainErrors]) {
     assert.doesNotMatch(content, /(?:jsdom|@mozilla\/readability|turndown|pdf-parse|mammoth|node-pptx-parser)/);
+  }
+});
+
+test("ESLint rejects application imports from infrastructure", async () => {
+  const sdkRoot = dirname(fileURLToPath(import.meta.url)).replace(/\/test$/, "");
+  const fixture = join(sdkRoot, "src", "application", "boundary-fixture.ts");
+  await writeFile(fixture, 'import "../infrastructure/filesystem-store.js";\n', "utf8");
+  try {
+    const { ESLint } = await import("eslint");
+    const [result] = await new ESLint({ cwd: sdkRoot }).lintFiles([fixture]);
+    assert.ok(
+      result.messages.some(
+        (message) =>
+          message.ruleId === "no-restricted-imports" &&
+          message.message.includes("Application must depend on domain ports only"),
+      ),
+    );
+  } finally {
+    await rm(fixture);
+    for (const extension of [".d.ts", ".js", ".js.map"]) {
+      await rm(join(sdkRoot, "dist", "application", `boundary-fixture${extension}`), { force: true });
+    }
   }
 });

@@ -14,8 +14,9 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "demo:create-kb": "npm run build && node examples/create-knowledge-base.mjs",
-    "test": "npm run build && node --test test/knowledge-base.test.js test/batch-ingest.test.js test/bigquery-search.test.js test/index-catalog.test.js test/source-parsers.test.js test/document-parsers.test.js test/providers.test.js test/search-query-public.test.js test/validation.test.js test/prompt-assets.test.js test/filesystem-store.test.js test/sqlite-store.test.js test/sqlite-kb-e2e.test.js test/pack-consumer.test.js",
-    "test:pg": "npm run build && node --test test/postgres-kb-e2e.test.js",
+    "test": "npm run build && npm run test:corpus",
+    "test:corpus": "node --test --test-concurrency=1 test/knowledge-base.test.js test/batch-ingest.test.js test/bigquery-search.test.js test/local-search.test.js test/wiki-evaluation.test.js test/wiki-maintainer.test.js test/runtime-controls.test.js test/query-retrieval.test.js test/connector-fixture.test.js test/index-catalog.test.js test/source-parsers.test.js test/document-parsers.test.js test/providers.test.js test/search-query-public.test.js test/validation.test.js test/prompt-assets.test.js test/filesystem-store.test.js test/sqlite-store.test.js test/postgres-store-unit.test.js test/sqlite-kb-e2e.test.js test/pack-consumer.test.js",
+    "test:pg": "npm run build && node --test test/postgres-store.test.js test/postgres-kb-e2e.test.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint . --max-warnings 0",
     "lint:fix": "eslint . --fix",
@@ -23,7 +24,7 @@
     "fmt:check": "prettier --check 'src/**/*.ts' 'test/**/*.js'",
     "dead-code": "knip --reporter compact",
     "dup-check": "jscpd",
-    "coverage": "c8 --reporter=text --reporter=lcov --all --src src node --test test/*.test.js",
+    "coverage": "npm run build && c8 --reporter=text --reporter=lcov --all --src src --extension .ts --include 'src/**/*.ts' --exclude-after-remap --exclude src/domain/types.ts --check-coverage --lines 90 npm run test:corpus",
     "check": "npm run fmt:check && npm run lint && npm run typecheck && npm test && npm run dead-code && npm run dup-check"
   },
   "lint-staged": {
