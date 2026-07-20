@@ -1,7 +1,8 @@
 import OpenAI from "openai";
 import { ConfigurationError } from "../../domain/errors.js";
 import type { LLMProvider, LLMRequest, LLMResponse, OpenAIProviderOptions } from "../../domain/types.js";
-import { extractBundleCitations } from "../markdown.js";
+import { extractBundleCitations } from "../../domain/markdown.js";
+import { runWithRuntime } from "../../application/llm-runtime.js";
 
 export class OpenAIProvider implements LLMProvider {
   private readonly model: string;
@@ -18,12 +19,19 @@ export class OpenAIProvider implements LLMProvider {
 
   async generate(request: LLMRequest): Promise<LLMResponse> {
     const wantsJson = request.structuredOutput?.type === "json";
-    const response = await this.client.chat.completions.create({
-      model: this.model,
-      messages: wantsJson ? withJsonInstruction(request.messages) : request.messages,
-      ...(wantsJson ? { response_format: { type: "json_object" as const } } : {}),
+    return await runWithRuntime(request.runtime, async (runtime) => {
+      const parameters = {
+        model: this.model,
+        messages: wantsJson ? withJsonInstruction(request.messages) : request.messages,
+        ...(wantsJson ? { response_format: { type: "json_object" as const } } : {}),
+        ...(runtime?.maxOutputTokens === undefined ? {} : { max_completion_tokens: runtime.maxOutputTokens }),
+      };
+      const response =
+        runtime?.signal === undefined
+          ? await this.client.chat.completions.create(parameters)
+          : await this.client.chat.completions.create(parameters, { signal: runtime.signal });
+      return buildOpenAiResponse(response, wantsJson);
     });
-    return buildOpenAiResponse(response, wantsJson);
   }
 }
 

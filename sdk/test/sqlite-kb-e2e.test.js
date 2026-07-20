@@ -7,7 +7,7 @@ import { readFile, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { KnowledgeBase, SqliteBundleStore } from "../dist/index.js";
+import { createKnowledgeBase, openKnowledgeBase, SqliteBundleStore } from "../dist/index.js";
 
 function fakeProvider(responses) {
   return {
@@ -25,10 +25,7 @@ test("SqliteBundleStore + KnowledgeBase E2E", async (t) => {
 
   await t.test("create bundle and verify OKF structure", async () => {
     const store = new SqliteBundleStore(db, "tenant://demo/kb");
-    const kb = await KnowledgeBase.create({
-      root: "tenant://demo/kb",
-      store,
-    });
+    const kb = await createKnowledgeBase({ store });
 
     const status = await kb.status();
     assert.equal(status.sourceDocuments, 0);
@@ -38,10 +35,7 @@ test("SqliteBundleStore + KnowledgeBase E2E", async (t) => {
 
   await t.test("ingest markdown source and search", async () => {
     const store = new SqliteBundleStore(db, "tenant://demo/kb");
-    const kb = await KnowledgeBase.open({
-      root: "tenant://demo/kb",
-      store,
-    });
+    const kb = await openKnowledgeBase({ store });
 
     const source = [
       "# StellarLink GEO 产品介绍",
@@ -73,10 +67,7 @@ test("SqliteBundleStore + KnowledgeBase E2E", async (t) => {
 
   await t.test("write concepts with custom types", async () => {
     const store = new SqliteBundleStore(db, "tenant://demo/kb");
-    const kb = await KnowledgeBase.open({
-      root: "tenant://demo/kb",
-      store,
-    });
+    const kb = await openKnowledgeBase({ store });
 
     const brandResult = await kb.writeConcept({
       path: "concepts/brand-profile.md",
@@ -103,12 +94,85 @@ test("SqliteBundleStore + KnowledgeBase E2E", async (t) => {
     assert.equal(status.concepts, 2);
   });
 
+  await t.test("remove source marks dependent concept stale and removes source from retrieval", async () => {
+    const lifecycleRoot = "tenant://demo/lifecycle";
+    const store = new SqliteBundleStore(db, lifecycleRoot);
+    const kb = await createKnowledgeBase({ store });
+    const ingest = await kb.ingest({
+      path: {
+        kind: "text",
+        text: "The amber product is retired.",
+        title: "Amber Product",
+        contentType: "text/markdown",
+      },
+    });
+    const sourcePath = ingest.created[0];
+    await kb.writeConcept({
+      path: "concepts/amber-status.md",
+      title: "Amber Status",
+      body: "Amber product lifecycle.",
+      sourcePaths: [sourcePath],
+    });
+
+    const removed = await kb.removeSource({ path: sourcePath });
+
+    assert.deepEqual(removed.deleted, [sourcePath]);
+    assert.deepEqual(removed.stale, ["concepts/amber-status.md"]);
+    assert.equal(await store.exists(sourcePath), false);
+    assert.equal(await kb.getSource(sourcePath), undefined);
+    const concept = await store.read("concepts/amber-status.md");
+    assert.match(concept, /^stale: "true"$/m);
+    assert.ok(!(await kb.search("retired")).some((result) => result.path === sourcePath));
+  });
+
+  await t.test("syncSources reconciles a SQLite scope and preserves stale derivations", async () => {
+    const lifecycleRoot = "tenant://demo/sync-lifecycle";
+    const store = new SqliteBundleStore(db, lifecycleRoot);
+    const kb = await createKnowledgeBase({ store });
+    const first = await kb.syncSources({
+      scope: "catalog",
+      completeSnapshot: true,
+      sources: [
+        {
+          identity: "alpha",
+          input: { kind: "text", text: "# Alpha\n\nAlpha current.", title: "Alpha", contentType: "text/markdown" },
+        },
+        {
+          identity: "beta",
+          input: { kind: "text", text: "# Beta\n\nBeta retired.", title: "Beta", contentType: "text/markdown" },
+        },
+      ],
+    });
+    const betaPath = first.created.find((path) => path.includes("beta"));
+    await kb.writeConcept({
+      path: "concepts/beta-lifecycle.md",
+      title: "Beta Lifecycle",
+      body: "Beta lifecycle status.",
+      sourcePaths: [betaPath],
+    });
+
+    const second = await kb.syncSources({
+      scope: "catalog",
+      completeSnapshot: true,
+      sources: [
+        {
+          identity: "alpha",
+          input: { kind: "text", text: "# Alpha\n\nAlpha updated.", title: "Alpha", contentType: "text/markdown" },
+        },
+      ],
+    });
+
+    assert.deepEqual(second.updated, ["sources/alpha.md"]);
+    assert.deepEqual(second.deleted, [betaPath]);
+    assert.deepEqual(second.stale, ["concepts/beta-lifecycle.md"]);
+    assert.equal(await store.exists(betaPath), false);
+    assert.match(await store.read("concepts/beta-lifecycle.md"), /^stale_reason: source_removed$/m);
+    assert.ok(!(await kb.search("Beta retired")).some((result) => result.path === betaPath));
+  });
+
   await t.test("writeIndex regenerates entry point", async () => {
     const store = new SqliteBundleStore(db, "tenant://demo/kb");
-    const kb = await KnowledgeBase.open({
-      root: "tenant://demo/kb",
-      store,
-    });
+    const kb = await openKnowledgeBase({ store });
 
     await kb.writeIndex({
       title: "StellarLink GEO 知识库",
@@ -126,10 +190,7 @@ test("SqliteBundleStore + KnowledgeBase E2E", async (t) => {
 
   await t.test("validate passes for well-formed bundle", async () => {
     const store = new SqliteBundleStore(db, "tenant://demo/kb");
-    const kb = await KnowledgeBase.open({
-      root: "tenant://demo/kb",
-      store,
-    });
+    const kb = await openKnowledgeBase({ store });
 
     const validation = await kb.validate();
     assert.equal(validation.valid, true);
@@ -138,13 +199,15 @@ test("SqliteBundleStore + KnowledgeBase E2E", async (t) => {
 
   await t.test("validate catches missing type", async () => {
     const store = new SqliteBundleStore(db, "tenant://demo/kb");
-    const kb = await KnowledgeBase.open({
-      root: "tenant://demo/kb",
-      store,
-    });
+    const kb = await openKnowledgeBase({ store });
 
     // Write a doc without type in frontmatter
-    await store.write("concepts/no-type.md", "---\ntitle: Missing Type\n---\n\nBody without type.\n");
+    const snapshot = await store.snapshot();
+    await store.commit({
+      expectedRevision: snapshot.revision,
+      writes: [{ path: "concepts/no-type.md", content: "---\ntitle: Missing Type\n---\n\nBody without type.\n" }],
+      deletes: [],
+    });
 
     const validation = await kb.validate();
     const missing = validation.errors.find((e) => e.code === "missing_type");
@@ -172,11 +235,7 @@ test("SqliteBundleStore + KnowledgeBase E2E", async (t) => {
     });
 
     const store = new SqliteBundleStore(db, "tenant://demo/kb");
-    const kb = await KnowledgeBase.open({
-      root: "tenant://demo/kb",
-      store,
-      llm,
-    });
+    const kb = await openKnowledgeBase({ store, llm });
 
     const result = await kb.synthesize({
       query: "GEO 竞品",
@@ -196,10 +255,7 @@ test("SqliteBundleStore + KnowledgeBase E2E", async (t) => {
 
   await t.test("listConcepts filters by type", async () => {
     const store = new SqliteBundleStore(db, "tenant://demo/kb");
-    const kb = await KnowledgeBase.open({
-      root: "tenant://demo/kb",
-      store,
-    });
+    const kb = await openKnowledgeBase({ store });
 
     const brandConcepts = await kb.listConcepts({ type: "Brand Profile" });
     assert.equal(brandConcepts.length, 1);
@@ -212,10 +268,7 @@ test("SqliteBundleStore + KnowledgeBase E2E", async (t) => {
 
   await t.test("export copies all documents to filesystem", async () => {
     const store = new SqliteBundleStore(db, "tenant://demo/kb");
-    const kb = await KnowledgeBase.open({
-      root: "tenant://demo/kb",
-      store,
-    });
+    const kb = await openKnowledgeBase({ store });
 
     const dest = await mkdtemp(join(tmpdir(), "kb-export-"));
     const exported = await kb.export({ path: dest });
@@ -238,11 +291,19 @@ test("SqliteBundleStore + KnowledgeBase E2E", async (t) => {
   await t.test("tenant isolation — separate bundles don't leak", async () => {
     const storeA = new SqliteBundleStore(db, "tenant://alpha/kb");
     await storeA.init();
-    await storeA.write("sources/alpha-only.md", "# Alpha secret");
+    await storeA.commit({
+      expectedRevision: "0",
+      writes: [{ path: "sources/alpha-only.md", content: "# Alpha secret" }],
+      deletes: [],
+    });
 
     const storeB = new SqliteBundleStore(db, "tenant://beta/kb");
     await storeB.init();
-    await storeB.write("sources/beta-only.md", "# Beta secret");
+    await storeB.commit({
+      expectedRevision: "0",
+      writes: [{ path: "sources/beta-only.md", content: "# Beta secret" }],
+      deletes: [],
+    });
 
     // Alpha should NOT see beta's content
     assert.equal(await storeA.exists("sources/beta-only.md"), false);

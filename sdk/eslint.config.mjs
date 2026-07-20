@@ -39,11 +39,27 @@ export default tseslint.config(
         { zones: [
           { target: "./src/domain", from: "./src/application", message: "Domain must not import from application layer." },
           { target: "./src/domain", from: "./src/infrastructure", message: "Domain must not import from infrastructure layer." },
-          { target: "./src/application", from: "./src/infrastructure/providers", message: "Application must not import provider SDKs." },
+          { target: "./src/application", from: "./src/infrastructure", message: "Application must depend on domain ports only." },
         ]},
       ],
       "no-console": "error",
       "no-debugger": "error",
+    },
+  },
+  {
+    files: ["src/application/**/*.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              regex: "^\\.\\./(?:\\.\\./)*infrastructure(?:/|$)",
+              message: "Application must depend on domain ports only.",
+            },
+          ],
+        },
+      ],
     },
   },
   // Examples: Node globals, no type-aware rules

@@ -1,5 +1,5 @@
 import type { ParsedSource } from "../../domain/types.js";
-import { extractTitle } from "../markdown.js";
+import { extractTitle } from "../../domain/markdown.js";
 import type { FormatParser, ResolvedParserInput } from "./shared.js";
 import { extension, hasKnownMediaType, mediaType, parsedMarkdown, sourceName } from "./shared.js";
 

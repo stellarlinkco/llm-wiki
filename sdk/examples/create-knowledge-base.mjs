@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { ConfigurationError, KnowledgeBase } from "../dist/index.js";
+import { ConfigurationError, createKnowledgeBase } from "../dist/index.js";
 
 const demoRoot = process.argv[2] === undefined
   ? await mkdtemp(join(tmpdir(), "llm-wiki-demo-"))
@@ -25,7 +25,7 @@ await writeFile(
   "utf8",
 );
 
-const kb = await KnowledgeBase.create({ root: outputRoot });
+const kb = await createKnowledgeBase({ root: outputRoot });
 const ingest = await kb.ingest({ path: sourcePath });
 const indexChangeSet = await kb.writeIndex({
   title: "Demo Knowledge Base",
@@ -53,6 +53,7 @@ const summary = {
   created: ingest.created,
   updated: ingest.updated,
   failed: ingest.failed,
+  indexCreated: indexChangeSet.created,
   indexUpdated: indexChangeSet.updated,
   progressiveIndexPaths: ["index.md", "sources/index.md"],
   search: results.map((result) => ({ path: result.path, title: result.title, score: result.score })),

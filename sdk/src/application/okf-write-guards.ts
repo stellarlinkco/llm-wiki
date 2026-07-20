@@ -4,7 +4,7 @@ import {
   extractMarkdownLinks,
   normalizeBundleCitationPath,
   toOkfFrontmatter,
-} from "../infrastructure/markdown.js";
+} from "../domain/markdown.js";
 
 export function mergeWriteConceptFrontmatter(
   existingFrontmatter: OkfFrontmatter,
@@ -228,42 +228,10 @@ function bundleCitations(body: string): string[] {
       citations.add(link);
     }
   }
-  for (const link of extractReferenceLinkTargets(prose)) {
-    if (isGuardedBundleCitation(link)) {
-      citations.add(link);
-    }
-  }
   for (const citation of extractBundleCitations(prose)) {
     citations.add(citation);
   }
   return [...citations];
-}
-
-function extractReferenceLinkTargets(body: string): string[] {
-  const targets: string[] = [];
-  for (const match of body.matchAll(/^\s*\[[^\]]+\]:\s+(.+?)\s*$/gm)) {
-    const destination = parseReferenceDestination(match[1] ?? "");
-    if (destination !== "") {
-      targets.push(destination);
-    }
-  }
-  return targets;
-}
-
-function parseReferenceDestination(raw: string): string {
-  let destination = raw.trim();
-  if (destination.startsWith("<")) {
-    const end = destination.indexOf(">");
-    if (end === -1) {
-      return "";
-    }
-    return destination.slice(1, end).trim();
-  }
-  const titleOffset = destination.search(/\s+(?:"[^"]*"|'[^']*'|\([^)]*\))\s*$/);
-  if (titleOffset !== -1) {
-    destination = destination.slice(0, titleOffset).trim();
-  }
-  return destination.split(/\s+/)[0] ?? "";
 }
 
 function extractHtmlBundleLinks(body: string): string[] {

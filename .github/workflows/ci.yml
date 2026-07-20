@@ -42,10 +42,12 @@ jobs:
           cache: npm
           cache-dependency-path: sdk/package-lock.json
       - run: cd sdk && npm ci
-      - run: cd sdk && npm test
+      - run: cd sdk && npm run coverage
       - name: Upload coverage
         uses: codecov/codecov-action@v4
         if: success()
+        with:
+          files: sdk/coverage/lcov.info
 
   layer4-anti-drift:
     name: Anti-drift (duplicate + dead code + size + cycles)

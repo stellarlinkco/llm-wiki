@@ -20,7 +20,8 @@
 - **Ingest** — 源文件解析（URL、文件、Buffer → Markdown + YAML frontmatter）
 - **Search** — 基于 MiniSearch 的全文搜索
 - **Synthesize** — LLM 驱动的概念生成（从检索到的 bundle 上下文中提取）
-- **Query** — LLM 问答（带 citation 过滤的 bundle 上下文）
+- **Maintain** — 可审查、绑定 revision 的 LLM 维护计划与 guarded apply
+- **Query** — 支持过滤、上下文预算、运行时控制和 citation 过滤的 LLM 问答
 - **Validate** — OKF schema、frontmatter、链接完整性检查
 - **Export** — 安全的 bundle 复制到外部目录
 
@@ -38,14 +39,20 @@ my-wiki/
 
 ## 快速开始
 
+当前包尚未发布到 npm registry。开发时可通过 workspace 使用，或构建 tarball 后安装到隔离的消费项目：
+
 ```bash
-npm install @llm-wiki/sdk
+cd sdk
+npm run build
+npm pack
+# 在消费项目中：
+npm install /absolute/path/to/llm-wiki-sdk-0.1.0.tgz
 ```
 
 ```ts
-import { KnowledgeBase, OpenAIProvider } from "@llm-wiki/sdk";
+import { createKnowledgeBase, OpenAIProvider } from "@llm-wiki/sdk";
 
-const kb = await KnowledgeBase.create({
+const kb = await createKnowledgeBase({
   root: "./my-wiki",
   llm: new OpenAIProvider({
     apiKey: process.env.OPENAI_API_KEY!,
@@ -73,6 +80,22 @@ await kb.writeIndex({
   description: "由公开源文档和 SDK 生成的概念构成。",
 });
 
+// 审查后原子应用基于证据的维护计划
+const plan = await kb.maintainer().plan({
+  mode: "update",
+  query: "公司政策",
+  instructions: "只提出有证据支持的变更。",
+  policy: { maxChanges: 5 },
+});
+await kb.maintainer().apply(plan);
+
+// 使用确定性过滤和受限上下文进行问答
+const answer = await kb.query("政策要求什么？", {
+  filters: { type: "Source Document", sourceScope: "company" },
+  context: { maxDocuments: 5, maxCharacters: 12_000 },
+  runtime: { maxOutputTokens: 500, correlationId: "policy-query" },
+});
+
 // 验证 bundle 完整性
 const report = await kb.validate();
 console.log(report.valid ? "OK" : report.errors);
@@ -94,7 +117,9 @@ await kb.export({ path: "./backup" });
 
 - **MiniSearch** 全文搜索，支持拼写容错和前缀匹配
 - **相关性评分**，标题加权
-- **Citation 完整性** — `query()` 限制 citation 只出现在实际检索到的 bundle 路径中
+- **过滤与上下文预算** — 支持 type、tags、source scope、metadata，以及确定性的保留/截断元数据
+- **Citation 完整性** — `query()` 限制 citation 只能来自最终保留的 bundle 路径
+- **运行时控制** — 取消、deadline、输出 token 预算和临时 correlation metadata 会传递到 provider
 - **确定性独立** — search、validate、status、export 无需 LLM provider 即可工作
 
 ## 架构设计
@@ -103,17 +128,19 @@ await kb.export({ path: "./backup" });
 
 ```
 sdk/src/
-├── domain/              # 内层：类型、接口、错误 — 零外部依赖
-│   ├── types.ts         # 公共合约：KnowledgeBaseOptions、ChangeSet 等
-│   └── errors.ts        # 领域错误：ConfigurationError、ParserError
+├── domain/              # 内层：端口、错误、纯 OKF 规则
+│   ├── types.ts         # 公共合约：KnowledgeBaseDependencies、ChangeSet 等
+│   ├── errors.ts        # 领域错误：ConfigurationError、ParserError
+│   └── markdown.ts      # 纯 OKF/frontmatter/Markdown 规则
 ├── application/         # 中层：用例编排
 │   ├── knowledge-base.ts  # KnowledgeBase 外观类
-│   ├── helpers.ts         # 共享工具函数
-│   └── search.ts          # 分词 + 评分辅助
+│   ├── wiki-maintainer.ts # 可序列化的 maintenance plan/apply 服务
+│   ├── retrieval.ts       # 受限、多意图检索编排
+│   └── llm-runtime.ts     # 取消/deadline/budget 请求控制
 └── infrastructure/      # 外层：具体适配器
     ├── filesystem.ts       # atomicWrite、路径工具
     ├── filesystem-store.ts # Bundle store（OKF 文件布局）
-    ├── markdown.ts         # Markdown/frontmatter 解析与序列化
+    ├── node-composition.ts # 默认 Node 适配器组合
     ├── local-search.ts     # MiniSearch 适配器
     ├── source-parser.ts    # 组合源解析器
     ├── parsers/            # 格式特定解析器（PDF、DOCX、PPTX、HTML 等）
@@ -125,10 +152,10 @@ sdk/src/
 ## 测试
 
 ```bash
-cd sdk
-npm install
-npm test          # 93 个测试，通过 node:test 运行
-npm run typecheck # 严格 TypeScript 类型检查
+just setup
+just check
+just test-coverage
+just test-guardrails
 ```
 
 测试按关注面拆分：
@@ -142,7 +169,7 @@ npm run typecheck # 严格 TypeScript 类型检查
 
 ### 打包后的 SDK E2E
 
-发布前需要构建并打包 `sdk`，把生成的 tarball 安装到临时应用中，再验证 package import/create/open、parser ingest/search、query citation filtering，以及 validate/export。
+`test/pack-consumer.test.js` 会构建并打包 `sdk`，将生成的 tarball 安装到隔离 Node 应用中，再验证 `create → sync → maintenance plan/apply → 带过滤的 query/citation 校验 → source 删除/stale repair → validate → export`。registry 发布明确独立于此 tarball 验收测试。
 
 ### Demo
 
@@ -153,16 +180,11 @@ npm run demo:create-kb
 
 该 demo 会构建 SDK，在 `/tmp` 下创建隔离的知识库目录，ingest 一个 markdown source，执行 search，校验 OKF bundle，并输出 JSON 摘要。
 
-## 与 Claude Code 配合使用
+## 发布状态
 
-将 `SKILL.md` 安装为 Claude Code skill，即可通过自然语言操控知识库。Skill 会在 SDK 确定性操作之上编排 LLM 综合：
+`@llm-wiki/sdk` 当前是**未发布的 workspace package**。支持的安装方式是 workspace dependency，或使用 `npm pack` 构建 tarball 后安装。registry 发布、npm scope ownership、版本选择、git tag 和 release notes 均仍需人工明确授权；本仓库尚未将 changesets 配置为发布机制。
 
-```
-/llm-wiki init ./research --name "AI 论文库"
-/llm-wiki ingest ~/papers/attention.pdf
-/llm-wiki query "transformer 和 RNN 的区别是什么？"
-/llm-wiki lint
-```
+`SKILL.md` 是可选的 agent 集成说明，不是 SDK CLI。该 package 不提供 `/llm-wiki` 命令。
 
 ## 灵感来源
 

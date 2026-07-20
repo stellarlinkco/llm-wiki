@@ -44,9 +44,18 @@ test("packaged SDK consumer workflow (VAL-PACK-001 / AC-019)", async () => {
     const summary = JSON.parse(output.trim().split("\n").at(-1) ?? "");
     assert.equal(summary.ok, true);
     assert.ok(summary.searchHits > 0);
+    assert.equal(summary.syncCreated, 2);
+    assert.equal(summary.maintenanceStatus, "applied");
+    assert.equal(summary.maintenanceCreated, 1);
+    assert.equal(summary.blueprintPages, 1);
+    assert.ok(summary.evaluationFindings >= 0);
+    assert.deepEqual(summary.queryCitations, ["sources/policy.md"]);
+    assert.equal(summary.removalDeleted.length, 1);
+    assert.ok(summary.stale.includes("concepts/overview.md"));
+    assert.equal(summary.staleResolutionStatus, "applied");
     assert.equal(summary.validationValid, true);
     assert.ok(summary.conceptCount > 0);
-    assert.ok(summary.indexUpdated >= 3);
+    assert.ok(summary.indexCreated + summary.indexUpdated >= 3);
     assert.equal(summary.queryRejected, true);
   } finally {
     await unlink(tarballPath).catch(() => undefined);
@@ -65,6 +74,6 @@ test("create-knowledge-base smoke workflow (VAL-SMOKE-001 / AC-018)", async () =
   assert.equal(summary.validation.valid, true);
   assert.equal(summary.sourceDocumentHasDemoPhrase, true);
   assert.ok(summary.indexUpdated.includes("index.md"));
-  assert.ok(summary.indexUpdated.includes("sources/index.md"));
+  assert.ok(summary.indexCreated.includes("sources/index.md"));
   assert.equal(summary.queryRejectedWithoutProvider, true);
 });

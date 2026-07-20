@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { ParserError } from "../../domain/errors.js";
 import type { ParsedSource, ParserSourceInput, SourceKind } from "../../domain/types.js";
-import { firstPlainLine, normalizeSourceBody, titleFromPath } from "../markdown.js";
+import { firstPlainLine, normalizeSourceBody, titleFromPath } from "../../domain/markdown.js";
 
 export interface ResolvedParserInput {
   kind: SourceKind;

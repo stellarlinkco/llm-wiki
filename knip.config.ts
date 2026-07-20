@@ -12,6 +12,20 @@ const config: KnipConfig = {
   ],
   project: ["sdk/src/**/*.ts", "sdk/test/**/*.js", "sdk/examples/**/*.mjs"],
   ignore: ["dist/**", "node_modules/**", "coverage/**", "reports/**"],
+  ignoreExportsUsedInFile: {
+    interface: true,
+    type: true,
+    class: false,
+    enum: false,
+    function: false,
+    const: false,
+  },
+  ignoreExports: [
+    "sdk/src/application/index-catalog.ts:SDK_CATALOG_MARKER",
+    "sdk/src/infrastructure/parsers/pdf.ts:setPdfParserFactoryForTesting",
+    "sdk/src/infrastructure/parsers/url.ts:setUrlHostResolverForTesting",
+    "sdk/src/infrastructure/parsers/url.ts:setUrlRequesterForTesting",
+  ],
   ignoreDependencies: [
     "@types/*",
     "eslint-*",

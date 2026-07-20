@@ -1,32 +1,25 @@
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, readdir, rename, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, join, relative } from "node:path";
+import { copyFile, lstat, mkdir, readdir, rename, writeFile } from "node:fs/promises";
+import { basename, dirname, relative } from "node:path";
+import { resolveConfinedPath, validateBundlePath } from "./bundle-path.js";
 
 export async function ensureDir(path: string): Promise<void> {
   await mkdir(path, { recursive: true });
 }
 
-export async function writeIfMissing(path: string, content: string): Promise<void> {
-  if (!(await exists(path))) {
-    await atomicWrite(path, content);
-  }
-}
-
 export async function atomicWrite(path: string, content: string): Promise<void> {
   await ensureDir(dirname(path));
-  const temp = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
+  const temp = `${dirname(path)}/.${basename(path)}.${randomUUID()}.tmp`;
   await writeFile(temp, content, "utf8");
   await rename(temp, path);
 }
 
 export async function exists(path: string): Promise<boolean> {
   try {
-    await stat(path);
+    await lstat(path);
     return true;
   } catch (error) {
-    if (isNodeError(error) && error.code === "ENOENT") {
-      return false;
-    }
+    if (isMissingPathError(error)) return false;
     throw error;
   }
 }
@@ -35,7 +28,10 @@ export async function listMarkdownFiles(root: string): Promise<string[]> {
   const out: string[] = [];
   async function visit(dir: string): Promise<void> {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
-      const fullPath = join(dir, entry.name);
+      const fullPath = `${dir}/${entry.name}`;
+      if (entry.isSymbolicLink()) {
+        throw new Error(`Path escapes approved root through symbolic link: '${fullPath}'.`);
+      }
       if (entry.isDirectory()) {
         await visit(fullPath);
       } else if (entry.isFile() && entry.name.endsWith(".md")) {
@@ -47,33 +43,65 @@ export async function listMarkdownFiles(root: string): Promise<string[]> {
   return out.sort();
 }
 
+export async function listBundleExportPaths(
+  sourceRoot: string,
+  cacheProjectionPrefixes: string[] = [],
+): Promise<string[]> {
+  return await listExportPaths(sourceRoot, cacheProjectionPrefixes);
+}
+
 export async function copyBundleFiles(
   sourceRoot: string,
   destinationRoot: string,
-  includeCache: boolean,
+  sourcePaths: string[],
 ): Promise<string[]> {
+  for (const relPath of sourcePaths) {
+    const parentPath = dirname(relPath);
+    if (parentPath !== ".") await resolveConfinedPath(destinationRoot, parentPath);
+    await resolveConfinedPath(destinationRoot, relPath);
+  }
+
   const copied: string[] = [];
-  async function visit(sourceDir: string, destinationDir: string): Promise<void> {
-    await ensureDir(destinationDir);
+  for (const relPath of sourcePaths) {
+    const sourcePath = await resolveConfinedPath(sourceRoot, relPath);
+    const destinationPath = await resolveConfinedPath(destinationRoot, relPath);
+    await ensureDir(dirname(destinationPath));
+    await copyFile(sourcePath, destinationPath);
+    copied.push(relPath);
+  }
+  return copied;
+}
+
+async function listExportPaths(sourceRoot: string, cacheProjectionPrefixes: string[]): Promise<string[]> {
+  const paths: string[] = [];
+  async function visit(sourceDir: string): Promise<void> {
     for (const entry of await readdir(sourceDir, { withFileTypes: true })) {
-      if (!includeCache && entry.name === ".llm-wiki") {
-        continue;
+      const sourcePath = `${sourceDir}/${entry.name}`;
+      const relPath = validateBundlePath(relative(sourceRoot, sourcePath).replaceAll("\\", "/"));
+      if (!shouldExportPath(relPath, cacheProjectionPrefixes)) continue;
+      if (entry.isSymbolicLink()) {
+        throw new Error(`Path escapes approved root through symbolic link: '${relPath}'.`);
       }
-      const sourcePath = join(sourceDir, entry.name);
-      const destinationPath = join(destinationDir, entry.name);
       if (entry.isDirectory()) {
-        await visit(sourcePath, destinationPath);
+        await visit(sourcePath);
       } else if (entry.isFile()) {
-        await ensureDir(dirname(destinationPath));
-        await copyFile(sourcePath, destinationPath);
-        copied.push(relative(destinationRoot, destinationPath).replaceAll("\\", "/"));
+        if (!relPath.startsWith(".llm-wiki/") && !relPath.endsWith(".md")) {
+          throw new Error(`Canonical Bundle documents must be Markdown: '${relPath}'.`);
+        }
+        paths.push(relPath);
       }
     }
   }
-  await visit(sourceRoot, destinationRoot);
-  return copied.sort();
+  await visit(sourceRoot);
+  return paths.sort();
 }
 
-function isNodeError(error: unknown): error is NodeJS.ErrnoException {
-  return error instanceof Error && "code" in error;
+function shouldExportPath(path: string, cacheProjectionPrefixes: string[]): boolean {
+  if (path === ".llm-wiki") return cacheProjectionPrefixes.length > 0;
+  if (!path.startsWith(".llm-wiki/")) return true;
+  return cacheProjectionPrefixes.some((prefix) => path.startsWith(prefix) || prefix.startsWith(`${path}/`));
+}
+
+function isMissingPathError(error: unknown): error is NodeJS.ErrnoException {
+  return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR");
 }

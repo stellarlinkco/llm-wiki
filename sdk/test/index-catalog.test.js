@@ -1,4 +1,4 @@
-import { test, assert, readFile, writeFile, join, tempRoot, KnowledgeBase } from "./helpers.js";
+import { test, assert, readFile, writeFile, join, tempRoot, createKnowledgeBase } from "./helpers.js";
 import { buildProgressiveIndexFiles } from "../dist/application/index-catalog.js";
 
 test("buildProgressiveIndexFiles groups nested documents into directory indexes", () => {
@@ -26,13 +26,47 @@ test("buildProgressiveIndexFiles groups nested documents into directory indexes"
   assert.match(geo, /\[Beijing\]\(beijing\.md\)/);
 });
 
+test("reconcileCatalog preserves unowned indexes and deletes obsolete owned nested indexes", async () => {
+  const { reconcileCatalog, SDK_CATALOG_MARKER } = await import("../dist/application/index-catalog.js");
+  const result = reconcileCatalog(
+    [
+      { path: "index.md", content: '---\nokf_version: "0.1"\n---\n\n# User Index\n' },
+      {
+        path: "concepts/obsolete/index.md",
+        content: `---\nokf_version: "0.1"\n---\n\n${SDK_CATALOG_MARKER}\n\n# Obsolete\n`,
+      },
+    ],
+    new Map([["index.md", `---\nokf_version: "0.1"\n---\n\n${SDK_CATALOG_MARKER}\n\n# SDK Index\n`]]),
+  );
+
+  assert.deepEqual(result.writes, []);
+  assert.deepEqual(result.conflicts, ["index.md"]);
+  assert.deepEqual(result.deletes, ["concepts/obsolete/index.md"]);
+});
+
+test("reconcileCatalog does not adopt a marker quoted in user content", async () => {
+  const { reconcileCatalog, SDK_CATALOG_MARKER } = await import("../dist/application/index-catalog.js");
+  const quotedMarker = `---\nokf_version: "0.1"\n---\n\n# User notes\n\nExample marker: \`${SDK_CATALOG_MARKER}\`\n`;
+  const result = reconcileCatalog(
+    [{ path: "concepts/user/index.md", content: quotedMarker }],
+    new Map([["concepts/user/index.md", `---\nokf_version: "0.1"\n---\n\n${SDK_CATALOG_MARKER}\n\n# SDK Index\n`]]),
+  );
+
+  assert.deepEqual(result.writes, []);
+  assert.deepEqual(result.conflicts, ["concepts/user/index.md"]);
+  assert.deepEqual(result.deletes, []);
+
+  const obsolete = reconcileCatalog([{ path: "concepts/user/index.md", content: quotedMarker }], new Map());
+  assert.deepEqual(obsolete.deletes, []);
+});
+
 test("writeIndex writes progressive disclosure indexes by directory", async () => {
   const root = await tempRoot();
   const sourceRoot = await tempRoot();
   const source = join(sourceRoot, "company.md");
   await writeFile(source, "# Company Source\n\nSource body.\n", "utf8");
 
-  const kb = await KnowledgeBase.create({ root });
+  const kb = await createKnowledgeBase({ root });
   await kb.ingest({ path: source });
   await kb.writeConcept({
     path: "concepts/overview.md",
@@ -50,11 +84,12 @@ test("writeIndex writes progressive disclosure indexes by directory", async () =
   });
 
   assert.ok(changeSet.updated.includes("index.md"));
-  assert.ok(changeSet.updated.includes("sources/index.md"));
-  assert.ok(changeSet.updated.includes("concepts/index.md"));
-  assert.ok(changeSet.updated.includes("concepts/geo/index.md"));
+  assert.ok(changeSet.created.includes("sources/index.md"));
+  assert.ok(changeSet.created.includes("concepts/index.md"));
+  assert.ok(changeSet.created.includes("concepts/geo/index.md"));
 
   const rootIndex = await readFile(join(root, "index.md"), "utf8");
+  assert.match(rootIndex, /<!-- llm-wiki-sdk:catalog -->/);
   assert.match(rootIndex, /\[Concepts\]\(concepts\/index\.md\)/);
   assert.doesNotMatch(rootIndex, /concepts\/geo\/beijing\.md/);
 

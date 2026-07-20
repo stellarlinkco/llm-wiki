@@ -1,10 +1,87 @@
 import { createHash } from "node:crypto";
-import { basename, dirname, join, resolve } from "node:path";
-import type { ChangeSet, ParserSourceInput, SynthesizeOptions, WriteConceptOptions } from "../domain/types.js";
+import { resolve } from "node:path";
+import type {
+  ChangeSet,
+  ChangeWarning,
+  ParserSourceInput,
+  SynthesizeOptions,
+  SourceObservation,
+  WriteConceptOptions,
+} from "../domain/types.js";
 import { ConfigurationError, ParserError, errorMessage } from "../domain/errors.js";
 
 export function emptyChangeSet(operation: ChangeSet["operation"]): ChangeSet {
-  return { operation, created: [], updated: [], deleted: [], skipped: [], failed: [], warnings: [] };
+  return {
+    operation,
+    created: [],
+    updated: [],
+    deleted: [],
+    stale: [],
+    reviewRequired: [],
+    skipped: [],
+    failed: [],
+    warnings: [],
+  };
+}
+
+export interface SourceWriteOptions {
+  identity?: string;
+  metadata?: Record<string, unknown>;
+  resource?: string;
+}
+
+export function incompleteSnapshotWarning(scope: string): ChangeWarning {
+  return {
+    path: scope,
+    code: "incomplete_snapshot",
+    message: "syncSources requires completeSnapshot: true before reconciling a scope.",
+  };
+}
+
+export function invalidSourceIdentityFailure(scope: string) {
+  return { path: scope, code: "invalid_source_identity", error: "Source identity is required." };
+}
+
+export function duplicateSourceIdentityFailure(scope: string, identity: string) {
+  return {
+    path: scope,
+    code: "duplicate_source_identity",
+    error: `Source identity '${identity}' appears more than once.`,
+  };
+}
+
+interface NormalizedSourceObservation {
+  identity: string;
+  sourceId: string;
+  input: string | ParserSourceInput;
+  options: { metadata: Record<string, unknown>; resource?: string };
+}
+
+export function normalizeSourceObservation(
+  observation: SourceObservation,
+  scope: string,
+): NormalizedSourceObservation | undefined {
+  const externalIdentity = observation.identity.trim();
+  if (externalIdentity === "") {
+    return undefined;
+  }
+  const identity = scopedSourceIdentity(scope, externalIdentity);
+  return {
+    identity,
+    sourceId: sha256(identity),
+    input: observation.input,
+    options: {
+      metadata: {
+        source_scope: scope,
+        ...(observation.observedAt === undefined ? {} : { observed_at: observation.observedAt }),
+      },
+      ...(observation.resource === undefined ? {} : { resource: observation.resource }),
+    },
+  };
+}
+
+function scopedSourceIdentity(scope: string, identity: string): string {
+  return `${scope}\u0000${identity}`;
 }
 
 export function extractSitemapLocations(content: string): string[] {
@@ -71,23 +148,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function slugify(value: string): string {
-  const slug = value
-    .toLowerCase()
-    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return slug === "" ? "source" : slug;
-}
-
-export function boundedSlug(slug: string, identity: string): string {
-  const maxSlugLength = 180;
-  if (slug.length <= maxSlugLength) {
-    return slug;
-  }
-  return `${slug.slice(0, maxSlugLength - 13).replace(/-+$/g, "")}-${sha256(identity).slice(0, 12)}`;
-}
-
-export function sha256(content: string): string {
+function sha256(content: string): string {
   return createHash("sha256").update(content).digest("hex");
 }
 
@@ -142,54 +203,12 @@ export function sourceIdentity(input: string | ParserSourceInput): string {
     : `${input.kind}:${sha256Base64EncodedBytes(input.buffer)}`;
 }
 
-export function publicResource(input: string | ParserSourceInput): string {
-  if (typeof input === "string") {
-    return basename(input);
-  }
-  if (input.kind === "file") {
-    return basename(input.path);
-  }
-  if (input.kind === "url") {
-    return safeSanitizeResourceUrl(input.url);
-  }
-  if (input.kind === "buffer") {
-    return input.path === undefined ? (input.title ?? "buffer-source") : basename(input.path);
-  }
-  return input.title ?? "text-source";
-}
-
 export function failurePath(input: string | ParserSourceInput, identity: string, resource: string): string {
   return typeof input !== "string" && input.kind === "url" ? resource : identity;
 }
 
 function hasUrlScheme(value: string): boolean {
   return /^[a-z][a-z0-9+.-]*:\/\//i.test(value);
-}
-
-export function sourceCandidateMatches(
-  frontmatter: Record<string, unknown>,
-  sourceIdentity: string,
-  resource: string,
-): boolean {
-  return (
-    sourceCandidateMatchesIdentity(frontmatter, sourceIdentity) ||
-    sourceCandidateMatchesUrlResource(frontmatter, resource)
-  );
-}
-
-export function sourceDocumentUsesUrl(frontmatter: Record<string, unknown>): boolean {
-  const sourceUrl = typeof frontmatter.resource === "string" ? frontmatter.resource : frontmatter.source_path;
-  return typeof sourceUrl === "string" && hasUrlScheme(sourceUrl);
-}
-
-export function internalLinkTarget(relPath: string, target: string): string | undefined {
-  const targetWithoutFragment = target.split("#", 1)[0] ?? "";
-  if (targetWithoutFragment === "") {
-    return undefined;
-  }
-  return targetWithoutFragment.startsWith("/")
-    ? targetWithoutFragment.slice(1)
-    : join(dirname(relPath), targetWithoutFragment);
 }
 
 export function synthesisSystemContent(options: SynthesizeOptions, defaultPrompt: string): string {
@@ -200,35 +219,6 @@ export function synthesisSystemContent(options: SynthesizeOptions, defaultPrompt
 
 export function synthesisWriteFrontmatter(existed: boolean, concept: WriteConceptOptions): Record<string, unknown> {
   return existed ? { generated_by: "llm-wiki-sdk" } : { ...concept.frontmatter, generated_by: "llm-wiki-sdk" };
-}
-
-function sourceCandidateMatchesIdentity(frontmatter: Record<string, unknown>, sourceIdentity: string): boolean {
-  return (
-    frontmatter.source_id === sha256(sourceIdentity) ||
-    frontmatter.source_path === sourceIdentity ||
-    frontmatter.resource === sourceIdentity
-  );
-}
-
-function sourceCandidateMatchesUrlResource(frontmatter: Record<string, unknown>, resource: string): boolean {
-  return (
-    hasUrlScheme(resource) &&
-    frontmatter.source_id === undefined &&
-    (frontmatter.source_path === resource || frontmatter.resource === resource)
-  );
-}
-
-export function sourceBasename(sourcePath: string): string {
-  if (!hasUrlScheme(sourcePath)) {
-    return sourcePath;
-  }
-  try {
-    const url = new URL(sourcePath);
-    const pathnameBase = basename(url.pathname);
-    return pathnameBase === "" ? url.hostname : pathnameBase;
-  } catch {
-    return sourcePath;
-  }
 }
 
 function sanitizeResourceUrl(value: string): string {
@@ -260,73 +250,10 @@ function safeSanitizeResourceUrl(value: string): string {
 }
 
 function stripQueryAndFragment(value: string): string {
-  const query = value.indexOf("?");
-  const fragment = value.indexOf("#");
-  const end = Math.min(query === -1 ? value.length : query, fragment === -1 ? value.length : fragment);
-  return value.slice(0, end);
-}
-
-export function frontmatterMetadata(metadata: Record<string, unknown> | undefined): Record<string, unknown> {
-  if (metadata === undefined) {
-    return {};
-  }
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(metadata)) {
-    if (
-      [
-        "type",
-        "title",
-        "description",
-        "resource",
-        "tags",
-        "timestamp",
-        "source_path",
-        "source_paths",
-        "source_id",
-        "content_hash",
-      ].includes(key)
-    ) {
-      continue;
-    }
-    out[key] = frontmatterValue(value);
-  }
-  return out;
-}
-
-function frontmatterValue(value: unknown): unknown {
-  if (typeof value === "string") {
-    return hasUrlScheme(value) ? safeSanitizeResourceUrl(value) : value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => String(frontmatterValue(item)));
-  }
-  if (typeof value === "number" || typeof value === "boolean") {
-    return String(value);
-  }
-  if (value === null || value === undefined) {
-    return undefined;
-  }
-  return JSON.stringify(sanitizeMetadataJson(value));
-}
-
-function sanitizeMetadataJson(value: unknown): unknown {
-  if (typeof value === "string") {
-    return hasUrlScheme(value) ? safeSanitizeResourceUrl(value) : value;
-  }
-  if (Array.isArray(value)) {
-    return value.map(sanitizeMetadataJson);
-  }
-  if (value !== null && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [key, nested] of Object.entries(value)) {
-      const sanitized = sanitizeMetadataJson(nested);
-      if (sanitized !== undefined) {
-        out[key] = sanitized;
-      }
-    }
-    return out;
-  }
-  return value;
+  return value.slice(
+    0,
+    Math.min(...["?", "#"].map((delimiter) => value.indexOf(delimiter)).filter((index) => index >= 0), value.length),
+  );
 }
 
 export function changeFailure(path: string, error: unknown) {

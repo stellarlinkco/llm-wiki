@@ -22,121 +22,163 @@ export function runBundleStoreTests(factory, label) {
     /** @type {import("../dist/index.js").BundleStore} */
     let store;
 
+    async function commit(writes = [], deletes = [], audit) {
+      const snapshot = await store.snapshot();
+      return await store.commit({
+        expectedRevision: snapshot.revision,
+        writes,
+        deletes,
+        ...(audit === undefined ? {} : { audit }),
+      });
+    }
+
     t.beforeEach(async () => {
       store = await factory(await tempBundleRoot());
       await store.init();
     });
 
-    await t.test("init creates writable store", async () => {
-      await store.write("index.md", "# Hello");
-      assert.equal(await store.exists("index.md"), true);
+    await t.test("starts with an empty revision-zero snapshot", async () => {
+      assert.deepEqual(await store.snapshot(), { revision: "0", documents: [], indexPending: false });
     });
 
-    await t.test("write and read round-trip", async () => {
-      const content = "---\ntype: Test\ntitle: Round Trip\n---\n\nBody content.\n";
-      await store.write("concepts/test.md", content);
-      const readBack = await store.read("concepts/test.md");
-      assert.equal(readBack, content);
+    await t.test("atomically commits documents, audit, revision, and index-pending state", async () => {
+      const result = await commit([{ path: "sources/revised.md", content: "# Revised" }], [], {
+        operation: "ingest",
+        lines: ["Created: sources/revised.md"],
+      });
+
+      assert.equal(result.indexPending, true);
+      assert.notEqual(result.revision, "0");
+      const snapshot = await store.snapshot();
+      assert.equal(snapshot.revision, result.revision);
+      assert.equal(snapshot.indexPending, true);
+      assert.deepEqual(snapshot.documents, [
+        { path: "log.md", content: snapshot.documents.find((document) => document.path === "log.md").content },
+        { path: "sources/revised.md", content: "# Revised" },
+      ]);
+      assert.match(await store.read("log.md"), /\* \*\*ingest\*\*:\s*Created: sources\/revised\.md/);
+
+      assert.equal(await store.markIndexPublished("0"), false);
+      assert.equal(await store.markIndexPublished(result.revision), true);
+      assert.equal((await store.snapshot()).indexPending, false);
     });
 
-    await t.test("read throws ENOENT for missing document", async () => {
+    await t.test("rejects sequential stale writers before mutating canonical state", async () => {
+      const initial = await store.snapshot();
+      const committed = await store.commit({
+        expectedRevision: initial.revision,
+        writes: [{ path: "sources/revised.md", content: "# Revised" }],
+        deletes: [],
+      });
+
       await assert.rejects(
-        () => store.read("nonexistent.md"),
-        (err) => err instanceof Error && err.code === "ENOENT",
+        () =>
+          store.commit({
+            expectedRevision: initial.revision,
+            writes: [{ path: "sources/lost-update.md", content: "lost" }],
+            deletes: [],
+          }),
+        (error) => error instanceof Error && error.name === "RevisionConflictError",
+      );
+      const current = await store.snapshot();
+      assert.equal(current.revision, committed.revision);
+      assert.equal(
+        current.documents.some((document) => document.path === "sources/lost-update.md"),
+        false,
       );
     });
 
-    await t.test("write updates existing document", async () => {
-      await store.write("concepts/v1.md", "v1");
-      await store.write("concepts/v1.md", "v2");
-      assert.equal(await store.read("concepts/v1.md"), "v2");
+    await t.test("allows exactly one of two concurrent writers for the same revision", async () => {
+      const initial = await store.snapshot();
+      const outcomes = await Promise.allSettled([
+        store.commit({
+          expectedRevision: initial.revision,
+          writes: [{ path: "sources/first.md", content: "first" }],
+          deletes: [],
+        }),
+        store.commit({
+          expectedRevision: initial.revision,
+          writes: [{ path: "sources/second.md", content: "second" }],
+          deletes: [],
+        }),
+      ]);
+      assert.equal(outcomes.filter((outcome) => outcome.status === "fulfilled").length, 1);
+      assert.equal(outcomes.filter((outcome) => outcome.status === "rejected").length, 1);
+      const documents = (await store.snapshot()).documents.map((document) => document.path);
+      assert.equal(documents.includes("sources/first.md") && documents.includes("sources/second.md"), false);
     });
 
-    await t.test("exists returns false for missing, true for existing", async () => {
-      assert.equal(await store.exists("no-such-file.md"), false);
-      await store.write("sources/doc.md", "doc");
-      assert.equal(await store.exists("sources/doc.md"), true);
+    await t.test("replaces and deletes canonical documents through one commit", async () => {
+      await commit([{ path: "sources/v1.md", content: "v1" }]);
+      await commit([{ path: "sources/v1.md", content: "v2" }]);
+      assert.equal(await store.read("sources/v1.md"), "v2");
+      await commit([], ["sources/v1.md"]);
+      assert.equal(await store.exists("sources/v1.md"), false);
+      await assert.rejects(
+        () => store.read("sources/v1.md"),
+        (error) => error instanceof Error && error.code === "ENOENT",
+      );
     });
 
-    await t.test("writeIfMissing writes when absent", async () => {
-      await store.writeIfMissing("fresh.md", "first");
-      assert.equal(await store.read("fresh.md"), "first");
+    await t.test("rejects noncanonical paths across canonical and projection operations", async () => {
+      const invalidPaths = [
+        "",
+        "/absolute.md",
+        "../outside.md",
+        "sources/../outside.md",
+        "sources\\outside.md",
+        "sources//document.md",
+        "sources/non-markdown.txt",
+        ".llm-wiki/canonical.md",
+      ];
+      for (const path of invalidPaths) {
+        await assert.rejects(() => store.exists(path));
+        await assert.rejects(() => store.read(path));
+        await assert.rejects(() =>
+          store.commit({ expectedRevision: "0", writes: [{ path, content: "unsafe" }], deletes: [] }),
+        );
+        await assert.rejects(() => store.commit({ expectedRevision: "0", writes: [], deletes: [path] }));
+      }
+      await assert.rejects(() => store.writeProjection("search/active.json", "unsafe"));
+      await assert.rejects(() => store.readProjection("search/active.json"));
     });
 
-    await t.test("writeIfMissing does NOT overwrite existing", async () => {
-      await store.write("persist.md", "original");
-      await store.writeIfMissing("persist.md", "should-not-write");
-      assert.equal(await store.read("persist.md"), "original");
+    await t.test("lists canonical Markdown paths in lexical order", async () => {
+      await commit([
+        { path: "sources/z.md", content: "z" },
+        { path: "concepts/a.md", content: "a" },
+      ]);
+      assert.deepEqual(await store.listMarkdownPaths(), ["concepts/a.md", "sources/z.md"]);
     });
 
-    await t.test("ensureDir does not throw", async () => {
-      await store.ensureDir("concepts");
-      await store.ensureDir("sources/sub/dir");
+    await t.test("stages projections and activates only the current revision", async () => {
+      const initial = await store.snapshot();
+      await store.writeProjection(".llm-wiki/search/generations/one.json", "one");
+      assert.equal(await store.activateProjection(".llm-wiki/search/active.json", "one", initial.revision), true);
+      assert.equal(await store.readProjection(".llm-wiki/search/active.json"), "one");
+      assert.equal((await store.snapshot()).indexPending, false);
+
+      const committed = await store.commit({
+        expectedRevision: initial.revision,
+        writes: [{ path: "sources/changed.md", content: "changed" }],
+        deletes: [],
+      });
+      assert.equal(await store.activateProjection(".llm-wiki/search/active.json", "stale", initial.revision), false);
+      assert.equal(await store.readProjection(".llm-wiki/search/active.json"), "one");
+      assert.equal(await store.activateProjection(".llm-wiki/search/active.json", "current", committed.revision), true);
+      assert.equal(await store.readProjection(".llm-wiki/search/active.json"), "current");
     });
 
-    await t.test("listMarkdownPaths returns only .md files", async () => {
-      await store.write("concepts/a.md", "# A");
-      await store.write("concepts/b.md", "# B");
-      await store.write("sources/x.md", "# X");
-      await store.writeIfMissing("index.md", "# Index");
-      await store.writeIfMissing("log.md", "# Log");
-
-      const paths = await store.listMarkdownPaths();
-      assert.ok(paths.includes("concepts/a.md"));
-      assert.ok(paths.includes("concepts/b.md"));
-      assert.ok(paths.includes("sources/x.md"));
-      assert.ok(paths.includes("index.md"));
-      assert.ok(paths.includes("log.md"));
-    });
-
-    await t.test("listMarkdownPaths returns empty for empty store", async () => {
-      const paths = await store.listMarkdownPaths();
-      assert.deepEqual(paths, []);
-    });
-
-    await t.test("exportTo copies all documents to filesystem", async () => {
-      await store.write("sources/a.md", "content a");
-      await store.write("concepts/b.md", "content b");
-      await store.write("index.md", "# Index");
-
+    await t.test("exports canonical documents to a filesystem directory", async () => {
+      await commit([
+        { path: "sources/a.md", content: "content a" },
+        { path: "concepts/b.md", content: "content b" },
+        { path: "index.md", content: "# Index" },
+      ]);
       const dest = await tempBundleRoot();
       const copied = await store.exportTo(dest, false);
-      assert.ok(copied.includes("sources/a.md"));
-      assert.ok(copied.includes("concepts/b.md"));
-      assert.ok(copied.includes("index.md"));
-
-      const aContent = await readFile(join(dest, "sources/a.md"), "utf8");
-      assert.equal(aContent, "content a");
-    });
-
-    await t.test("relativePath returns the path", async () => {
-      assert.equal(store.relativePath("sources/doc.md"), "sources/doc.md");
-      assert.equal(store.relativePath("concepts/foo/bar.md"), "concepts/foo/bar.md");
-    });
-
-    await t.test("handles paths with special characters", async () => {
-      const path = "sources/some-file_v2.1-final.md";
-      const content = "special chars path test";
-      await store.write(path, content);
-      assert.equal(await store.read(path), content);
-      assert.equal(await store.exists(path), true);
-      const paths = await store.listMarkdownPaths();
-      assert.ok(paths.includes(path));
-    });
-
-    await t.test("large content round-trip", async () => {
-      const large = "# Large\n\n" + "x".repeat(100_000) + "\n";
-      await store.write("sources/large.md", large);
-      assert.equal(await store.read("sources/large.md"), large);
-    });
-
-    await t.test("many documents", async () => {
-      const count = 50;
-      for (let i = 0; i < count; i++) {
-        await store.write(`sources/doc-${i}.md`, `# Doc ${i}`);
-      }
-      const paths = await store.listMarkdownPaths();
-      assert.ok(paths.length >= count);
+      assert.deepEqual(copied, ["concepts/b.md", "index.md", "sources/a.md"]);
+      assert.equal(await readFile(join(dest, "sources/a.md"), "utf8"), "content a");
     });
   });
 }

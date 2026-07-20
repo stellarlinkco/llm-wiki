@@ -1,3 +1,4 @@
+import { LLMDeadlineExceededError } from "../dist/index.js";
 import {
   test,
   assert,
@@ -14,7 +15,7 @@ import {
   docxFixture,
   pptxFixture,
   AnthropicProvider,
-  KnowledgeBase,
+  createKnowledgeBase,
   ConfigurationError,
   DefaultSourceParser,
   OpenAIProvider,
@@ -34,7 +35,7 @@ test("query does not fabricate citations when provider returns none", async () =
     },
   };
 
-  const kb = await KnowledgeBase.create({ root, llm: provider });
+  const kb = await createKnowledgeBase({ root, llm: provider });
   await kb.ingest({ path: source });
   const answer = await kb.query("What does Clean Architecture separate?");
 
@@ -45,6 +46,7 @@ test("query uses configured provider, returns citations, and omits API key from 
   const root = await tempRoot();
   const secret = "sk-test-secret";
   const provider = {
+    apiKey: secret,
     async generate(request) {
       assert.ok(request.messages.at(-1).content.includes("Clean Architecture"));
       return {
@@ -59,7 +61,7 @@ test("query uses configured provider, returns citations, and omits API key from 
   const source = join(sourceRoot, "architecture.md");
   await writeFile(source, "# Architecture\n\nClean Architecture separates domain logic from infrastructure.\n", "utf8");
 
-  const kb = await KnowledgeBase.create({ root, llm: provider, metadata: { apiKey: secret } });
+  const kb = await createKnowledgeBase({ root, llm: provider });
   await kb.ingest({ path: source });
   const answer = await kb.query("What does Clean Architecture separate?");
 
@@ -87,7 +89,7 @@ test("query filters provider-supplied citations to bundle-local paths", async ()
     },
   };
 
-  const kb = await KnowledgeBase.create({ root, llm: provider });
+  const kb = await createKnowledgeBase({ root, llm: provider });
   await kb.ingest({ path: source });
   const answer = await kb.query("What does Clean Architecture separate?");
 
@@ -105,7 +107,7 @@ test("query filters provider citations to retrieved bundle documents", async () 
     },
   };
 
-  const kb = await KnowledgeBase.create({ root, llm: provider });
+  const kb = await createKnowledgeBase({ root, llm: provider });
   await kb.ingest({ path: source });
   const answer = await kb.query("What does Clean Architecture separate?");
 
@@ -125,8 +127,14 @@ test("query filters custom SearchAdapter provider citations to retrieved bundle 
     },
   };
   const searchCalls = [];
+  let revision;
   const search = {
-    async index() {},
+    async publish(publication) {
+      revision = publication.revision;
+    },
+    async activeRevision() {
+      return revision;
+    },
     async search(query, options) {
       searchCalls.push({ query, options });
       return [
@@ -140,12 +148,9 @@ test("query filters custom SearchAdapter provider citations to retrieved bundle 
         },
       ];
     },
-    async exists() {
-      return true;
-    },
   };
 
-  const kb = await KnowledgeBase.create({ root, llm: provider, search });
+  const kb = await createKnowledgeBase({ root, llm: provider, search });
   await kb.writeConcept({
     path: "concepts/retrieved.md",
     title: "Retrieved",
@@ -190,7 +195,7 @@ test("query strips non-retrieved bundle citations and external links from answer
     },
   };
 
-  const kb = await KnowledgeBase.create({ root, llm: provider });
+  const kb = await createKnowledgeBase({ root, llm: provider });
   await kb.ingest({ path: source });
   const answer = await kb.query("What does Clean Architecture separate?");
 
@@ -226,7 +231,7 @@ test("query strips unquoted HTML hrefs except retrieved bundle links from answer
     },
   };
 
-  const kb = await KnowledgeBase.create({ root, llm: provider });
+  const kb = await createKnowledgeBase({ root, llm: provider });
   await kb.ingest({ path: source });
   const answer = await kb.query("What does Clean Architecture separate?");
 
@@ -242,7 +247,7 @@ test("query strips unquoted HTML hrefs except retrieved bundle links from answer
 
 test("query fails clearly without an LLM provider", async () => {
   const root = await tempRoot();
-  const kb = await KnowledgeBase.create({ root });
+  const kb = await createKnowledgeBase({ root });
 
   await assert.rejects(
     () => kb.query("anything"),
@@ -287,6 +292,105 @@ test("OpenAIProvider uses the official client without exposing the API key in re
   assert.equal(requests[0].model, "gpt-test");
   assert.deepEqual(requests[0].messages, [{ role: "user", content: "Question" }]);
   assert.equal(JSON.stringify(response).includes("sk-provider-secret"), false);
+});
+
+test("official providers reject expired deadlines and invalid output budgets before client calls", async () => {
+  for (const Provider of [OpenAIProvider, AnthropicProvider]) {
+    let calls = 0;
+    const client =
+      Provider === OpenAIProvider
+        ? {
+            chat: {
+              completions: { create: async () => ((calls += 1), { choices: [{ message: { content: "answer" } }] }) },
+            },
+          }
+        : {
+            messages: {
+              create: async () => (
+                (calls += 1),
+                { content: [{ type: "text", text: "answer" }], usage: { input_tokens: 1, output_tokens: 1 } }
+              ),
+            },
+          };
+    const provider = new Provider({ apiKey: "test-key", client });
+
+    await assert.rejects(
+      () =>
+        provider.generate({ messages: [{ role: "user", content: "Question" }], runtime: { deadline: Date.now() - 1 } }),
+      (error) => error instanceof LLMDeadlineExceededError,
+    );
+    await assert.rejects(
+      () => provider.generate({ messages: [{ role: "user", content: "Question" }], runtime: { maxOutputTokens: 0 } }),
+      (error) => error instanceof RangeError,
+    );
+    assert.equal(calls, 0);
+  }
+});
+
+test("official providers abort a direct request when its deadline elapses", async () => {
+  const client = {
+    chat: {
+      completions: {
+        create: async () =>
+          await new Promise((resolve) =>
+            setTimeout(() => resolve({ choices: [{ message: { content: "answer" } }] }), 30),
+          ),
+      },
+    },
+  };
+  const provider = new OpenAIProvider({ apiKey: "test-key", client });
+
+  await assert.rejects(
+    () =>
+      provider.generate({ messages: [{ role: "user", content: "Question" }], runtime: { deadline: Date.now() + 5 } }),
+    (error) => error instanceof LLMDeadlineExceededError,
+  );
+});
+
+test("official providers forward output budgets and abort signals", async () => {
+  const signal = new AbortController().signal;
+  const openAiRequests = [];
+  const openAi = new OpenAIProvider({
+    apiKey: "sk-provider-secret",
+    client: {
+      chat: {
+        completions: {
+          create: async (...args) => {
+            openAiRequests.push(args);
+            return { choices: [{ message: { content: "answer" } }] };
+          },
+        },
+      },
+    },
+  });
+  const anthropicRequests = [];
+  const anthropic = new AnthropicProvider({
+    apiKey: "sk-anthropic-secret",
+    client: {
+      messages: {
+        create: async (...args) => {
+          anthropicRequests.push(args);
+          return { content: [{ type: "text", text: "answer" }], usage: { input_tokens: 1, output_tokens: 1 } };
+        },
+      },
+    },
+  });
+
+  await openAi.generate({
+    messages: [{ role: "user", content: "Question" }],
+    runtime: { signal, maxOutputTokens: 42 },
+  });
+  await anthropic.generate({
+    messages: [{ role: "user", content: "Question" }],
+    runtime: { signal, maxOutputTokens: 42 },
+  });
+
+  assert.equal(openAiRequests[0][0].max_completion_tokens, 42);
+  assert.ok(openAiRequests[0][1].signal instanceof AbortSignal);
+  assert.notEqual(openAiRequests[0][1].signal, signal);
+  assert.equal(anthropicRequests[0][0].max_tokens, 42);
+  assert.ok(anthropicRequests[0][1].signal instanceof AbortSignal);
+  assert.notEqual(anthropicRequests[0][1].signal, signal);
 });
 
 test("OpenAIProvider requests JSON mode and parses structured output", async () => {

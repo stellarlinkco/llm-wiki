@@ -1,4 +1,4 @@
-import { titleFromPath } from "../infrastructure/markdown.js";
+import { titleFromPath } from "../domain/markdown.js";
 
 interface IndexCatalogEntry {
   path: string;
@@ -9,10 +9,50 @@ interface IndexCatalogEntry {
 interface IndexCatalogOptions {
   title: string;
   description?: string;
+  entryPointPath?: string;
 }
 
 const INDEX_FRONTMATTER = '---\nokf_version: "0.1"\n---\n\n';
+export const SDK_CATALOG_MARKER = "<!-- llm-wiki-sdk:catalog -->";
 const ROOT_AREAS = ["sources", "concepts", "references"] as const;
+
+interface CatalogReconciliation {
+  writes: { path: string; content: string }[];
+  deletes: string[];
+  conflicts: string[];
+}
+
+export function isSdkOwnedCatalog(content: string): boolean {
+  return content.startsWith(`${INDEX_FRONTMATTER}${SDK_CATALOG_MARKER}\n\n`);
+}
+
+export function reconcileCatalog(
+  existing: readonly { path: string; content: string }[],
+  desired: ReadonlyMap<string, string>,
+): CatalogReconciliation {
+  const current = new Map(existing.map((document) => [document.path, document.content]));
+  const writes: { path: string; content: string }[] = [];
+  const conflicts: string[] = [];
+  for (const [path, content] of desired) {
+    const previous = current.get(path);
+    if (previous === undefined || previous === content) {
+      if (previous === undefined) writes.push({ path, content });
+      continue;
+    }
+    if (isSdkOwnedCatalog(previous)) writes.push({ path, content });
+    else conflicts.push(path);
+  }
+  const deletes = existing
+    .filter((document) => document.path.endsWith("/index.md") && document.path !== "index.md")
+    .filter((document) => !desired.has(document.path) && isSdkOwnedCatalog(document.content))
+    .map((document) => document.path)
+    .sort((left, right) => left.localeCompare(right));
+  return {
+    writes: writes.sort((left, right) => left.path.localeCompare(right.path)),
+    deletes,
+    conflicts: conflicts.sort((left, right) => left.localeCompare(right)),
+  };
+}
 
 export function buildProgressiveIndexFiles(
   entries: IndexCatalogEntry[],
@@ -23,6 +63,11 @@ export function buildProgressiveIndexFiles(
   const rootLines = [`# ${options.title}`, ""];
   if (options.description !== undefined) {
     rootLines.push(options.description, "");
+  }
+  if (options.entryPointPath !== undefined && sortedEntries.some((entry) => entry.path === options.entryPointPath)) {
+    const entryPoint = sortedEntries.find((entry) => entry.path === options.entryPointPath);
+    if (entryPoint !== undefined)
+      rootLines.push(`## Start here`, "", `- [${entryPoint.title}](${entryPoint.path})`, "");
   }
   rootLines.push("## Browse", "");
   for (const area of ROOT_AREAS) {
@@ -37,7 +82,7 @@ export function buildProgressiveIndexFiles(
         : `${documentCountLabel(areaEntries.length)} in ${areaCountLabel(subdirectoryCount)}`;
     rootLines.push(`- [${capitalizeArea(area)}](${area}/index.md) — ${summary}`);
   }
-  files.set("index.md", `${INDEX_FRONTMATTER}${rootLines.join("\n").trimEnd()}\n`);
+  files.set("index.md", catalogDocument(rootLines));
 
   for (const area of ROOT_AREAS) {
     const areaEntries = sortedEntries.filter((entry) => entry.path.startsWith(`${area}/`));
@@ -75,7 +120,11 @@ function buildDirectoryIndexes(files: Map<string, string>, directory: string, en
     }
   }
 
-  files.set(`${directory}/index.md`, `${INDEX_FRONTMATTER}${lines.join("\n").trimEnd()}\n`);
+  files.set(`${directory}/index.md`, catalogDocument(lines));
+}
+
+function catalogDocument(lines: string[]): string {
+  return `${INDEX_FRONTMATTER}${SDK_CATALOG_MARKER}\n\n${lines.join("\n").trimEnd()}\n`;
 }
 
 function listImmediateSubdirectories(directory: string, entries: IndexCatalogEntry[]): string[] {

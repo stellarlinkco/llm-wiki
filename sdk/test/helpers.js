@@ -1,17 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile, readdir, mkdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { mkdtemp, readFile, writeFile, readdir, mkdir, rm } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import {
   AnthropicProvider,
+  createKnowledgeBase,
+  openKnowledgeBase,
   KnowledgeBase,
   ConfigurationError,
   DefaultSourceParser,
+  FilesystemBundleStore,
   OpenAIProvider,
   ParserError,
+  StaleIndexError,
 } from "../dist/index.js";
+
+export { StaleIndexError };
 import { setUrlHostResolverForTesting, setUrlRequesterForTesting } from "../dist/infrastructure/parsers/url.js";
 
 setUrlHostResolverForTesting(async (hostname) =>
@@ -20,6 +26,42 @@ setUrlHostResolverForTesting(async (hostname) =>
 
 export async function tempRoot() {
   return await mkdtemp(join(tmpdir(), "llm-wiki-sdk-"));
+}
+
+export function revisionSearch(results = []) {
+  let revision;
+  const publications = [];
+  return {
+    publications,
+    async publish(publication) {
+      revision = publication.revision;
+      publications.push(publication.documents);
+    },
+    async activeRevision() {
+      return revision;
+    },
+    async search(query, options) {
+      return typeof results === "function" ? await results(query, options) : results;
+    },
+  };
+}
+
+export function wrappingBundleStore(store, commit) {
+  return {
+    root: store.root,
+    init: () => store.init(),
+    snapshot: () => store.snapshot(),
+    read: (path) => store.read(path),
+    exists: (path) => store.exists(path),
+    listMarkdownPaths: () => store.listMarkdownPaths(),
+    commit: async (request) => await commit(request),
+    markIndexPublished: (revision) => store.markIndexPublished(revision),
+    readProjection: (path) => store.readProjection(path),
+    writeProjection: (path, content) => store.writeProjection(path, content),
+    activateProjection: (path, content, revision) => store.activateProjection(path, content, revision),
+    projectionExists: (path) => store.projectionExists(path),
+    exportTo: (path, includeCache) => store.exportTo(path, includeCache),
+  };
 }
 
 export async function withUrlRequester(routes, run) {
@@ -232,14 +274,19 @@ export {
   writeFile,
   readdir,
   mkdir,
+  rm,
   dirname,
   join,
+  resolve,
   fileURLToPath,
   tmpdir,
   AnthropicProvider,
+  createKnowledgeBase,
+  openKnowledgeBase,
   KnowledgeBase,
   ConfigurationError,
   DefaultSourceParser,
+  FilesystemBundleStore,
   OpenAIProvider,
   ParserError,
   setUrlHostResolverForTesting,
